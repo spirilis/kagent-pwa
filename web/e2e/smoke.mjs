@@ -1,0 +1,562 @@
+// Browser smoke test of /ui/ against the real server in front of the fake controller (make ui-test starts
+// both). Phone first (Galaxy S26 Ultra: 412x891 CSS px at DPR 3.5, touch), then a laptop and a 2560 monitor.
+// Screenshots land in $SHOTS for a human (or Claude) to look at after every change.
+//
+//   BASE_URL=http://127.0.0.1:18080 FAKE_URL=http://127.0.0.1:18083 SMOKE_USER=... SMOKE_PASS=... node e2e/smoke.mjs
+import { chromium } from 'playwright-core'
+
+const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:18080'
+const FAKE = process.env.FAKE_URL ?? 'http://127.0.0.1:18083'
+const USER = process.env.SMOKE_USER ?? 'smoke'
+const PASS = process.env.SMOKE_PASS
+const SHOTS = process.env.SHOTS ?? 'e2e-shots'
+const MORNING = 'Morning cluster health report'
+let failures = 0
+// `detail` says what was seen instead; it is printed only on a failure.
+const check = (ok, what, detail) => {
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${what}${!ok && detail ? ` (${detail()})` : ''}`)
+  if (!ok) failures++
+}
+
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
+const errors = []
+const watch = (page) => {
+  // The connection-banner checks cut the network off on purpose.
+  const expected = /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/
+  page.on('console', (m) => m.type() === 'error' && !expected.test(m.text()) && errors.push(m.text()))
+  page.on('pageerror', (e) => errors.push(String(e)))
+}
+
+// Nothing may be wider than the screen: on a phone that scrolls the page sideways and drags the fixed bottom
+// bar with it. Elements inside their own scroller (overflow-x not visible) are fine.
+const overflow = (pg) => pg.evaluate(() => {
+  const w = document.documentElement.clientWidth
+  const inScroller = (el) => {
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      if (getComputedStyle(a).overflowX !== 'visible') return true
+    }
+    return false
+  }
+  const bad = [...document.querySelectorAll('body *')].filter((el) => {
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.right > w + 1 && !inScroller(el)
+  }).slice(0, 5).map((el) => `${el.tagName.toLowerCase()}.${el.className}`)
+  return { bad, page: document.documentElement.scrollWidth, w }
+})
+const fits = async (pg, what) => {
+  const o = await overflow(pg)
+  check(o.bad.length === 0 && o.page <= o.w, `${what}: nothing is wider than the screen (${o.bad.join(', ') || 'ok'}; page ${o.page}/${o.w})`)
+}
+// Phones: Chats and Schedules are tabs; the rest sit in the ☰ More sheet.
+const tab = async (pg, name) => {
+  if (name === 'Chats' || name === 'Schedules') return pg.locator('.bottombar').getByRole('link', { name, exact: true }).click()
+  await pg.locator('.bottombar').getByRole('button', { name: 'More' }).click()
+  const sheet = pg.getByRole('dialog', { name: 'More' })
+  await sheet.getByRole('link', { name, exact: true }).click()
+  await sheet.waitFor({ state: 'hidden' })
+}
+// Every phone screen in both themes: as is (light), then with the system scheme dark.
+const shoot = async (pg, name, opts = {}) => {
+  await pg.screenshot({ path: `${SHOTS}/${name}.png`, ...opts })
+  await pg.emulateMedia({ colorScheme: 'dark' })
+  await pg.screenshot({ path: `${SHOTS}/${name}-dark.png`, ...opts })
+  await pg.emulateMedia({ colorScheme: 'light' })
+}
+const bg = (pg) => pg.evaluate(() => getComputedStyle(document.body).backgroundColor)
+// Real touches (CDP), so the swipes go through touch-action and the browser's own scroll decisions.
+const cdps = new Map()
+const touchDrag = async (pg, from, to, steps = 8) => {
+  if (!cdps.has(pg)) cdps.set(pg, await pg.context().newCDPSession(pg))
+  const cdp = cdps.get(pg)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] })
+  for (let i = 1; i <= steps; i++) {
+    const x = from.x + ((to.x - from.x) * i) / steps
+    const y = from.y + ((to.y - from.y) * i) / steps
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] })
+    await pg.waitForTimeout(16)
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+// Swipe a list row left from the middle of its text.
+const swipeRowLeft = async (pg, row) => {
+  const b = await row.locator('.row-body').first().boundingBox()
+  const from = { x: Math.min(b.x + b.width * 0.6, 330), y: b.y + b.height / 2 }
+  await touchDrag(pg, from, { x: from.x - 220, y: from.y })
+}
+// Swipe the chat sideways from a point of the transcript that is not a code frame or a button.
+const swipeChat = async (pg, dx) => {
+  await pg.locator('.transcript .bubble').first().waitFor()
+  await pg.waitForTimeout(400) // the slide-in settles
+  const at = await pg.evaluate((xs) => {
+    for (const x of xs) {
+      for (let y = 140; y < 760; y += 16) {
+        const el = document.elementFromPoint(x, y)
+        if (el?.closest('.transcript') && !el.closest('.md-pre, .md-scroll, .tool pre, pre.data, input, textarea, select, button, .composer, summary')) return { x, y }
+      }
+    }
+    return null
+  }, dx > 0 ? [80, 120, 160] : [330, 290, 250])
+  if (!at) throw new Error('no free spot in the transcript to swipe from')
+  await touchDrag(pg, at, { x: at.x + dx, y: at.y + 6 })
+}
+const toast = (pg, text) => pg.locator('.toast').getByText(text).waitFor()
+
+try {
+  await fetch(FAKE + '/fake/reset', { method: 'POST' })
+
+  // ---------- install (PWA) ----------
+  const mf = await fetch(BASE + '/ui/manifest.webmanifest')
+  const manifest = await mf.json()
+  check(mf.headers.get('content-type')?.startsWith('application/manifest+json'), 'the manifest is served as application/manifest+json')
+  check(manifest.display === 'standalone' && manifest.start_url === '/ui/' &&
+    manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'), 'the manifest is installable (standalone, start_url, maskable 512 icon)')
+  const html = await fetch(BASE + '/', { headers: { Accept: 'text/html' }, redirect: 'manual' })
+  check(html.status === 302 && html.headers.get('location') === '/ui/', 'a browser opening / is sent to /ui/')
+  const anon = await fetch(BASE + '/api/kagent.api.v1.AgentService/ListAgents', { method: 'POST', headers: { 'Content-Type': 'application/grpc-web+proto' }, body: new Uint8Array(5) })
+  check(anon.status === 401 && anon.headers.get('www-authenticate')?.startsWith('Bearer'), 'the gRPC-Web proxy refuses a call without a sign-in (401, RFC 6750)')
+
+  // ---------- phone: Galaxy S26 Ultra ----------
+  const phone = await browser.newContext({ viewport: { width: 412, height: 891 }, deviceScaleFactor: 3.5, isMobile: true, hasTouch: true })
+  const p = await phone.newPage()
+  watch(p)
+  await p.goto(BASE + '/ui/')
+  await p.getByLabel('Username').fill(USER)
+  await p.getByLabel('Password').fill(PASS)
+  await shoot(p, 'phone-login')
+  await p.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await p.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+  check(true, 'signing in with a username and password works')
+  await p.getByRole('note').getByText('Demo data').waitFor()
+  check(true, 'the fake controller is flagged as demo data')
+
+  // The controller sees the server's asserted identity, never the browser's own token.
+  const id = await (await fetch(FAKE + '/fake/last-identity')).json()
+  check(id.authorization?.startsWith('Bearer ') && !id.authorization.includes('kpl1.') && id.xUserId === null,
+    'the controller gets a server-minted JWT, not the browser token')
+  check(id.claims?.iss === 'kagent-pwa' && id.claims?.sub === USER && id.claims?.['kagent.dev/user'] === `local:${USER}`,
+    `the asserted claims name the user (${JSON.stringify(id.claims)})`)
+
+  // Chats: an agent with an unbroken 90-character name must still fit.
+  await p.getByRole('list', { name: 'Agents' }).getByText('k8s-agent', { exact: true }).waitFor()
+  await p.getByRole('list', { name: 'Recent chats' }).waitFor()
+  check(await p.getByText(/team-b|Team B/).count() === 0, 'Chats lists only the kagent namespace (no team-b agent or chat)')
+  await fits(p, 'chats')
+  await shoot(p, 'phone-chats', { fullPage: true })
+  check(await p.locator('.bottombar a, .bottombar button').count() === 3, 'the bottom bar has three entries (Chats, Schedules, More)')
+  await p.emulateMedia({ colorScheme: 'dark' })
+  check(await bg(p) === 'rgb(8, 7, 12)', `System follows a dark system scheme (${await bg(p)})`)
+  await p.emulateMedia({ colorScheme: 'light' })
+
+  // The ☰ sheet: a modal dialog that opens from the bar (tap or swipe up) and closes with Escape, a tap on the
+  // backdrop or a swipe down.
+  const sheet = p.getByRole('dialog', { name: 'More' })
+  const more = p.locator('.bottombar').getByRole('button', { name: 'More' })
+  await more.click()
+  await sheet.waitFor()
+  check(await p.evaluate(() => !!document.activeElement?.closest('dialog')), 'opening the sheet moves focus into it')
+  await fits(p, 'menu sheet')
+  await p.waitForTimeout(250) // let it slide in
+  await shoot(p, 'phone-menu')
+  await p.keyboard.press('Escape')
+  await sheet.waitFor({ state: 'hidden' })
+  check(true, 'Escape closes the sheet')
+  await more.click()
+  await sheet.waitFor()
+  await p.touchscreen.tap(206, 80)
+  await sheet.waitFor({ state: 'hidden' })
+  check(true, 'a tap on the backdrop closes the sheet')
+  const barBox = await p.locator('.bottombar').boundingBox()
+  await touchDrag(p, { x: 206, y: barBox.y + 24 }, { x: 206, y: barBox.y - 160 })
+  await sheet.waitFor({ timeout: 3000 })
+  check(true, 'a swipe up on the bottom bar opens the sheet')
+  await p.waitForTimeout(250)
+  const sheetBox = await sheet.boundingBox()
+  await touchDrag(p, { x: 206, y: sheetBox.y + 30 }, { x: 206, y: sheetBox.y + 300 })
+  await sheet.waitFor({ state: 'hidden', timeout: 3000 })
+  check(true, 'a swipe down closes the sheet')
+
+  // Theme: Dark from the sheet changes the page and survives a reload; System goes back to the system's.
+  await more.click()
+  await sheet.getByRole('radio', { name: 'Dark' }).check()
+  check(await bg(p) === 'rgb(8, 7, 12)' && await p.evaluate(() => document.documentElement.dataset.theme) === 'dark',
+    `the theme switch turns the page dark (${await bg(p)})`)
+  await p.reload()
+  await p.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+  check(await bg(p) === 'rgb(8, 7, 12)' && await p.locator('meta[name="theme-color"]').first().getAttribute('content') === '#08070c',
+    'Dark survives a reload (page and browser bar)')
+  await more.click()
+  await sheet.getByRole('radio', { name: 'System' }).check()
+  await p.keyboard.press('Escape')
+  check(await bg(p) === 'rgb(246, 245, 249)', `System goes back to the (light) system scheme (${await bg(p)})`)
+  await p.getByRole('list', { name: 'Agents' }).getByText('k8s-agent', { exact: true }).click()
+  await p.getByRole('heading', { name: 'k8s-agent' }).waitFor()
+  check(await p.getByRole('list', { name: 'Chats' }).locator('li').first().innerText().then((t) => t.includes('New chat')), 'New chat is the first row')
+  await p.getByText('New chat', { exact: true }).click()
+  await p.getByLabel('Message').waitFor()
+  check(!(await p.locator('.bottombar').isVisible()), 'an open chat hides the bottom bar (immersive)')
+
+  const msg = p.getByLabel('Message')
+  await msg.fill('How are the pods in kagent doing?')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.locator('.bubble-user').getByText('How are the pods').waitFor()
+  await p.locator('.bubble-agent .tool summary').getByText('k8s_get_pods').first().waitFor()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(await p.locator('.bubble-agent .md').count() > 0, 'a message streams back an answer with its tool calls')
+  check(await p.locator('.bubble-agent .md strong').count() > 0 && !(await p.locator('.bubble-agent').last().innerText()).includes('**'),
+    'agent replies render markdown')
+  await fits(p, 'chat')
+  await shoot(p, 'phone-chat')
+
+  await msg.fill('Delete the crashing pod, I approve')
+  await p.getByRole('button', { name: 'Send' }).click()
+  const ask = p.getByRole('region', { name: 'Approval needed' })
+  await ask.waitFor({ timeout: 15000 })
+  check(await ask.getByText('k8s_delete_pod').count() > 0, 'a tool that needs approval asks first, naming the tool')
+  await p.waitForTimeout(300) // let the scroll settle
+  const clear = await p.evaluate(() => {
+    const btn = [...document.querySelectorAll('.question button')].pop().getBoundingClientRect()
+    const composer = document.querySelector('.composer').getBoundingClientRect()
+    return { btn: btn.bottom, composer: composer.top }
+  })
+  check(clear.btn <= clear.composer, `the approval buttons sit above the composer (${Math.round(clear.btn)} ≤ ${Math.round(clear.composer)})`)
+  await fits(p, 'approval card')
+  await shoot(p, 'phone-approval')
+  await ask.getByRole('button', { name: 'Approve' }).click()
+  await ask.waitFor({ state: 'detached', timeout: 15000 })
+  await p.locator('.hitl-record').getByText('approved').waitFor({ timeout: 15000 })
+  await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(true, 'Approve resumes the turn and the decision stays in the transcript')
+
+  // Swipes between the agent's chats (same order as its list), with the position in the header.
+  const pos = p.locator('.chat-pos')
+  const startUrl = p.url()
+  const startPos = await pos.innerText()
+  await swipeChat(p, 230)
+  await p.waitForURL((u) => u.toString() !== startUrl, { timeout: 5000 })
+  await p.waitForFunction((t) => document.querySelector('.chat-pos')?.textContent !== t, startPos)
+  check(/\/chats\/kagent\/k8s-agent\/[0-9a-f-]{36}$/.test(p.url()), `a swipe right opens the previous chat of the agent (${startPos} → ${await pos.innerText()})`)
+  await swipeChat(p, -230)
+  await p.waitForURL(startUrl, { timeout: 5000 })
+  check(true, 'a swipe left comes back to the next one')
+
+  await p.getByRole('link', { name: /^Back to/ }).click()
+  await p.locator('.bottombar').waitFor()
+
+  // Chat rows: swipe left reveals Delete (asks first); a tap elsewhere puts it away.
+  const chatRows = p.getByRole('list', { name: 'Chats' }).locator('li.swipe-row')
+  const nChats = await chatRows.count()
+  await swipeRowLeft(p, chatRows.first())
+  const firstDelete = chatRows.first().getByRole('button', { name: /^Delete chat/ })
+  await firstDelete.waitFor()
+  await p.waitForTimeout(250)
+  await shoot(p, 'phone-chat-row')
+  await p.getByRole('heading', { name: 'k8s-agent' }).click()
+  await firstDelete.waitFor({ state: 'hidden' })
+  check(true, 'a chat-row swipe reveals Delete, and a tap elsewhere hides it')
+  await swipeRowLeft(p, chatRows.last())
+  const lastDelete = chatRows.last().getByRole('button', { name: /^Delete chat/ })
+  await lastDelete.waitFor()
+  p.once('dialog', (d) => d.accept())
+  await lastDelete.click()
+  await toast(p, 'Chat deleted')
+  await p.waitForFunction((n) => document.querySelectorAll('[aria-label="Chats"] li.swipe-row').length === n - 1, nChats)
+  check(true, 'Delete (confirmed) removes the chat')
+
+  // Schedules: the pause switch saves on change, Run now, the prompt saves on blur.
+  await tab(p, 'Schedules')
+  await p.getByRole('heading', { name: 'Schedules', exact: true }).waitFor()
+  const rows = p.getByRole('list', { name: 'Schedules' })
+  check(await rows.locator('li').first().evaluate((el) => !!el.querySelector('.add-row')), 'New schedule is the first row')
+  const sw = rows.getByRole('switch', { name: `${MORNING}: active` })
+  await sw.click()
+  await toast(p, 'Paused')
+  await rows.getByRole('switch', { name: `${MORNING}: paused` }).waitFor()
+  check(true, 'the pause switch saves the moment it changes')
+  await rows.getByRole('switch', { name: `${MORNING}: paused` }).click()
+  await toast(p, 'Resumed')
+  const morningRow = rows.locator('li.swipe-row', { hasText: MORNING })
+  const runFromList = rows.getByRole('button', { name: `Run ${MORNING} now` })
+  check(!(await runFromList.isVisible()), 'Run now waits behind the row until it is swiped')
+  await swipeRowLeft(p, morningRow)
+  await runFromList.waitFor()
+  check(await morningRow.getByRole('button', { name: `Pause ${MORNING}` }).isVisible(), 'a schedule-row swipe reveals Run now and Pause')
+  await p.waitForTimeout(250)
+  await fits(p, 'schedules (row open)')
+  await shoot(p, 'phone-schedule-row')
+  await runFromList.click()
+  await toast(p, 'Started')
+  check(true, 'Run now starts a run from the list')
+  await morningRow.getByRole('button', { name: `Pause ${MORNING}` }).waitFor({ state: 'hidden' })
+  check(await morningRow.locator('.swipe-front').evaluate((el) => getComputedStyle(el).transform === 'none'), 'the row slides shut after its action')
+  check(await p.getByText('Team B nightly check').count() === 0, 'Schedules lists only schedules of kagent-namespace agents')
+  await fits(p, 'schedules')
+  await shoot(p, 'phone-schedules', { fullPage: true })
+
+  await rows.getByText(MORNING).click()
+  await p.getByRole('heading', { name: MORNING }).waitFor()
+  const prompt = p.getByLabel('Prompt')
+  await prompt.fill('Summarize cluster health, failing pods first.')
+  await p.getByLabel(/^When/).click() // blur saves
+  await toast(p, 'Prompt saved')
+  await p.reload()
+  await p.getByLabel('Prompt').waitFor()
+  check(await p.getByLabel('Prompt').inputValue() === 'Summarize cluster health, failing pods first.', 'an edited prompt saves on blur and survives a reload')
+  await p.getByRole('list', { name: 'Recent runs' }).locator('li').first().waitFor()
+  check(await p.getByRole('list', { name: 'Recent runs' }).locator('li').count() >= 2, 'recent runs include the one just started')
+  await fits(p, 'schedule')
+  await shoot(p, 'phone-schedule', { fullPage: true })
+
+  // A run's chat swipes through the schedule's runs (newest first) and keeps ?schedule= while it does.
+  await p.getByRole('list', { name: 'Recent runs' }).getByRole('link').first().click()
+  await p.locator('.chat-pos').waitFor()
+  const runUrl = p.url()
+  check(runUrl.includes('?schedule=') && /\b1 of 2$/.test(await p.locator('.chat-pos').innerText()), `a run opens as run 1 of 2 of its schedule (${await p.locator('.chat-pos').innerText()})`)
+  await swipeChat(p, -230)
+  await p.waitForURL((u) => u.toString() !== runUrl, { timeout: 5000 })
+  check(p.url().includes('?schedule=') && /\b2 of 2$/.test(await p.locator('.chat-pos').innerText()), 'a swipe moves to the next run and keeps ?schedule=')
+  await p.getByRole('link', { name: 'Back to the schedule' }).click()
+  await p.getByRole('heading', { name: MORNING }).waitFor()
+
+  await p.getByRole('link', { name: /^Back to/ }).click()
+  await p.getByRole('link', { name: 'New schedule' }).click()
+  await p.getByRole('heading', { name: 'New schedule' }).waitFor()
+  await p.getByLabel('Agent').selectOption('kagent/k8s-agent')
+  check(await p.getByLabel('Agent').locator('option[value^="team-b/"]').count() === 0, 'a new schedule offers only kagent-namespace agents')
+  await p.getByLabel('Name').fill('Smoke sweep')
+  await p.getByLabel('Prompt').fill('Say hello.')
+  await p.getByRole('button', { name: 'Weekdays 9:00' }).click()
+  await fits(p, 'new schedule')
+  await shoot(p, 'phone-schedule-new', { fullPage: true })
+  await p.getByRole('button', { name: 'Create schedule' }).click()
+  await toast(p, 'Schedule created')
+  await p.getByRole('heading', { name: 'Smoke sweep' }).waitFor()
+  check(await p.getByLabel(/^When/).inputValue() === '0 9 * * 1-5', 'a new schedule is created from a preset and opens')
+
+  // Tools: mint an MCP server with a secret header, bind it to a template, pick tools, require approval.
+  await tab(p, 'Tools')
+  await p.getByText('grafana-mcp').first().waitFor()
+  check(true, 'tools lists the MCP servers')
+  check(await p.getByText('team-b-agent').count() === 0, 'Tools lists only kagent-namespace agents')
+  await fits(p, 'tools')
+  check(await p.locator('.bottombar button[aria-current="page"]').count() === 1, 'the More tab shows as current on a sheet section (Tools)')
+  await shoot(p, 'phone-tools', { fullPage: true })
+  await p.getByRole('list', { name: 'MCP servers' }).getByText('Add MCP server').click()
+  await p.getByRole('heading', { name: 'New MCP server' }).waitFor()
+  await p.getByLabel('Name', { exact: true }).fill('smoke-mcp')
+  await p.getByLabel('Description').fill('Smoke-test tools.')
+  await p.getByLabel('URL').fill('https://smoke.example.com/mcp')
+  await p.getByRole('button', { name: 'Add header' }).click()
+  await p.getByLabel('Header name').fill('Authorization')
+  await p.getByLabel('Authorization value').fill('Bearer very-secret')
+  await p.getByText('Secret (kept in a Kubernetes Secret)').click()
+  await fits(p, 'new MCP server')
+  await shoot(p, 'phone-server-new', { fullPage: true })
+  await p.getByRole('button', { name: 'Add MCP server' }).click()
+  await toast(p, 'MCP server added')
+  await p.getByRole('heading', { name: 'smoke-mcp' }).waitFor()
+  check(true, 'a new MCP server with a secret header is created and opens')
+  await fits(p, 'MCP server')
+  await p.screenshot({ path: `${SHOTS}/phone-server.png`, fullPage: true })
+
+  await p.getByRole('link', { name: /^Back to/ }).click()
+  await p.getByRole('list', { name: 'Agent templates' }).getByText('shared-brain', { exact: true }).click()
+  await p.getByRole('heading', { name: 'shared-brain' }).waitFor()
+  await p.getByRole('switch', { name: 'smoke-mcp: not attached' }).click()
+  await toast(p, 'smoke-mcp attached')
+  await p.getByRole('group', { name: 'grafana-mcp tools' }).getByRole('button', { name: 'grafana_list_dashboards' }).click()
+  await toast(p, '1 tool selected')
+  const grafana = p.locator('.te-bind').filter({ has: p.getByRole('group', { name: 'grafana-mcp tools' }) })
+  await grafana.getByText('Require approval').click()
+  await toast(p, 'Approval required')
+  await p.reload()
+  await p.getByRole('switch', { name: 'smoke-mcp: attached' }).waitFor()
+  check(await p.getByRole('group', { name: 'grafana-mcp tools' }).getByRole('button', { name: 'grafana_list_dashboards' }).getAttribute('aria-pressed') === 'true'
+    && await grafana.getByRole('switch').last().isChecked(), 'attaching a server, picking tools and requiring approval save on change and survive a reload')
+  await fits(p, 'template bindings')
+  await shoot(p, 'phone-template', { fullPage: true })
+
+  // Egress: a new policy with a credential rule, attached to an agent, then edited.
+  await tab(p, 'Egress')
+  await p.getByText('github-api').first().waitFor()
+  check(true, 'egress lists the policies')
+  await fits(p, 'egress')
+  await shoot(p, 'phone-egress', { fullPage: true })
+  await p.getByText('New egress policy').click()
+  await p.getByRole('heading', { name: 'New egress policy' }).waitFor()
+  await p.getByLabel('Name', { exact: true }).fill('smoke-egress')
+  await p.getByLabel('Origin').fill('https://api.smoke.example.com')
+  await p.getByRole('button', { name: 'Add credential rule' }).click()
+  // A new rule may start on "Enter value" when the server can write Secrets; this one names an existing one.
+  await p.getByRole('group', { name: 'Credential' }).getByRole('button', { name: 'Existing Secret' }).click()
+  await p.getByLabel('Secret', { exact: true }).fill('smoke-token')
+  await p.getByLabel('Key', { exact: true }).fill('token')
+  await fits(p, 'new egress policy')
+  await shoot(p, 'phone-policy-new', { fullPage: true })
+  await p.getByRole('button', { name: 'Create policy' }).click()
+  await toast(p, 'Egress policy created')
+  await p.getByRole('heading', { name: 'smoke-egress' }).waitFor()
+  await p.getByRole('switch', { name: 'k8s-agent: does not use smoke-egress' }).click()
+  await toast(p, 'k8s-agent uses smoke-egress')
+  await p.getByLabel('Prefix').fill('token ')
+  await p.getByRole('button', { name: 'Save policy' }).click()
+  await toast(p, 'Egress policy saved')
+  await p.reload()
+  await p.getByRole('switch', { name: 'k8s-agent: uses smoke-egress' }).waitFor()
+  check(await p.getByLabel('Prefix').inputValue() === 'token ', 'a new policy is created, attached to an agent and edited, and it all survives a reload')
+  await fits(p, 'egress policy')
+  await shoot(p, 'phone-policy', { fullPage: true })
+
+  // Typed-in credential: the value goes to <policy>-userui-manual (owned by the policy), the rule points at it,
+  // and the value never reaches the controller.
+  const VALUE1 = 'typed-S3cret-one', VALUE2 = 'typed-S3cret-two', VALUE3 = 'typed-S3cret-three'
+  const leaks = []
+  const sniff = (req) => {
+    const u = req.url()
+    if (!u.includes('/api/') || u.includes('/api/v1/egress-secrets/')) return
+    const body = req.postDataBuffer()?.toString('latin1') ?? ''
+    if ([VALUE1, VALUE2, VALUE3].some((v) => body.includes(v))) leaks.push(u)
+  }
+  p.on('request', sniff)
+  const typedSecret = async () => (await (await fetch(FAKE + '/fake/secrets')).json()).find((s) => s.metadata.name === 'smoke-typed-userui-manual')
+  const TKEY = 'api.typed.example.com.authorization'
+  const typedPolicy = async () => JSON.stringify((await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/smoke-typed')).json()).spec)
+  // A toast stays up 3.5 s, so one from the save before would satisfy toast() at once, and Save is disabled
+  // while a save is pending. "Undo changes" shows for as long as the form differs from the saved copy, so it
+  // going away means this save is done and the saved policy is back in the form.
+  const savePolicy = async () => {
+    await p.getByRole('button', { name: 'Undo changes' }).waitFor()
+    await p.getByRole('button', { name: 'Save policy' }).click()
+    await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+  }
+  await tab(p, 'Egress')
+  await p.getByText('New egress policy').click()
+  await p.getByRole('heading', { name: 'New egress policy' }).waitFor()
+  await p.getByLabel('Name', { exact: true }).fill('smoke-typed')
+  await p.getByLabel('Origin').fill('https://api.typed.example.com')
+  await p.getByRole('button', { name: 'Add credential rule' }).click()
+  check(await p.getByRole('button', { name: 'Enter value' }).getAttribute('aria-pressed') === 'true', 'a new credential rule defaults to a typed-in value')
+  await p.getByLabel('Value', { exact: true }).fill(VALUE1)
+  await p.getByRole('button', { name: 'Create policy' }).click()
+  await toast(p, 'Egress policy created')
+  await p.getByRole('heading', { name: 'smoke-typed' }).waitFor()
+  let sec = await typedSecret()
+  check(sec?.data?.[TKEY] === VALUE1 && sec.metadata.ownerReferences?.[0]?.kind === 'EgressPolicy'
+    && sec.metadata.ownerReferences[0].name === 'smoke-typed' && sec.metadata.labels?.['app.kubernetes.io/managed-by'] === 'kagent-pwa',
+  'the typed value lands in smoke-typed-userui-manual, owned by the policy and labelled')
+  const pol = JSON.stringify(await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/smoke-typed')).json())
+  check(pol.includes('smoke-typed-userui-manual') && pol.includes(TKEY) && !pol.includes(VALUE1), 'the policy references the Secret and key, never the value')
+  await p.reload()
+  await p.getByText('Value · stored').waitFor()
+  check(true, 'after a reload the rule shows the value as stored (never the value itself)')
+  check(await p.getByLabel('Value · stored').inputValue() === '', 'the stored value is not sent back to the browser')
+  await fits(p, 'typed-in credential')
+  await shoot(p, 'phone-policy-typed', { fullPage: true })
+  await p.getByLabel('Value · stored').fill(VALUE2)
+  await savePolicy()
+  sec = await typedSecret()
+  check(sec?.data?.[TKEY] === VALUE2 && Object.keys(sec.data).length === 1, 'typing a new value replaces it')
+  // Several rules on one destination: each has its own key; removing a rule removes its key.
+  const KEY3 = 'api.typed.example.com.x-api-key'
+  await p.getByRole('button', { name: 'Add credential rule' }).click()
+  const second = p.locator('.te-rule').first() // a new rule goes on top
+  await second.getByLabel('Header').fill('X-API-Key')
+  await second.getByLabel('Value', { exact: true }).fill(VALUE3)
+  await savePolicy()
+  sec = await typedSecret()
+  let pol2 = await typedPolicy()
+  check(sec?.data?.[TKEY] === VALUE2 && sec.data[KEY3] === VALUE3 && Object.keys(sec.data).length === 2 && pol2.includes(KEY3) && pol2.includes(TKEY),
+    'a second rule on the destination gets its own key, and the first keeps its value', () => `secret: ${Object.keys(sec?.data ?? {})}; policy: ${pol2}`)
+  await p.reload()
+  await p.getByRole('group', { name: 'Rule Authorization' }).getByRole('button', { name: 'Remove rule' }).click()
+  await savePolicy()
+  sec = await typedSecret()
+  pol2 = await typedPolicy()
+  check(sec?.data?.[KEY3] === VALUE3 && Object.keys(sec.data).length === 1 && pol2.includes(KEY3) && !pol2.includes(TKEY), 'removing a rule removes its key from the Secret and the policy', () => `secret: ${Object.keys(sec?.data ?? {})}; policy: ${pol2}`)
+  p.off('request', sniff)
+  check(leaks.length === 0, `the typed value never goes to the controller${leaks.length ? ': ' + leaks.join(', ') : ''}`)
+
+  await tab(p, 'Me')
+  await p.getByText('auth.kagent.dev').first().waitFor()
+  check(await p.getByText(`local:${USER}`).count() > 0, 'Me shows the auth.kagent.dev User')
+  await fits(p, 'me')
+  await shoot(p, 'phone-me', { fullPage: true })
+  const meTheme = p.locator('main').getByRole('radiogroup', { name: 'Theme' })
+  await meTheme.getByRole('radio', { name: 'Dark' }).check()
+  check(await bg(p) === 'rgb(8, 7, 12)', 'the theme switch on Me works too')
+  await meTheme.getByRole('radio', { name: 'System' }).check()
+
+  // Connection banner: slow call, unreachable server (+ Retry), offline.
+  const banner = p.locator('.net')
+  const slow = async (route) => { await new Promise((r) => setTimeout(r, 7000)); await route.continue().catch(() => {}) }
+  await p.route('**/api/kagent.api.v1.ScheduledRunService/**', slow)
+  await tab(p, 'Schedules')
+  await p.getByRole('heading', { name: 'Schedules', exact: true }).waitFor()
+  const listRun = async () => {
+    const list = p.getByRole('list', { name: 'Schedules' })
+    await list.getByText(MORNING).waitFor()
+    await swipeRowLeft(p, list.locator('li.swipe-row', { hasText: MORNING }))
+    await list.getByRole('button', { name: `Run ${MORNING} now` }).click()
+  }
+  await listRun()
+  await p.getByText(/Waiting for the server… \d+s/).waitFor({ timeout: 9000 })
+  check(true, 'a gRPC call waiting over 5 s shows "Waiting for the server…"')
+  await p.screenshot({ path: `${SHOTS}/phone-net-slow.png` })
+  await p.unroute('**/api/kagent.api.v1.ScheduledRunService/**', slow)
+  await toast(p, 'Started')
+  const dead = (route) => route.abort('internetdisconnected')
+  await p.route('**/api/kagent.api.v1.**', dead)
+  await listRun()
+  await p.getByText("Can't reach the server").waitFor({ timeout: 15000 })
+  check(true, 'a call with no answer says the server cannot be reached')
+  await p.unroute('**/api/kagent.api.v1.**', dead)
+  await banner.getByRole('button', { name: 'Retry' }).click()
+  await p.getByText('Connected again').waitFor()
+  check(true, 'Retry recovers and says connected again')
+  await phone.setOffline(true)
+  await p.getByText(/^Offline: no network/).waitFor()
+  await shoot(p, 'phone-net-offline')
+  check(await banner.evaluate((el) => el.getBoundingClientRect().right <= window.innerWidth), 'the offline banner fits the phone')
+  await phone.setOffline(false)
+  await p.getByText('Connected again').waitFor()
+  check(true, 'coming back online says connected again')
+
+  // A session the server no longer accepts lands on the sign-in page (not an error row or a stuck banner).
+  const stale = await browser.newContext({ viewport: { width: 412, height: 891 }, isMobile: true, hasTouch: true })
+  await stale.addInitScript(() => localStorage.setItem('kagent-pwa.auth',
+    JSON.stringify({ kind: 'local', token: 'kpl1.e30.bm90LWEtcmVhbC1tYWM', expiresAt: Date.now() + 3600_000 })))
+  const sp = await stale.newPage()
+  await sp.goto(BASE + '/ui/chats')
+  await sp.getByRole('button', { name: 'Sign in', exact: true }).waitFor({ timeout: 10000 })
+  check(await sp.locator('.net').count() === 0 || !(await sp.locator('.net').isVisible()), 'a rejected session goes back to sign-in')
+  await stale.close()
+
+  // ---------- laptop and monitor (signed in with the same stored credentials) ----------
+  const creds = await p.evaluate(() => localStorage.getItem('kagent-pwa.auth'))
+  for (const [w, h] of [[1440, 900], [2560, 1440]]) {
+    const ctx = await browser.newContext({ viewport: { width: w, height: h } })
+    await ctx.addInitScript((c) => localStorage.setItem('kagent-pwa.auth', c), creds)
+    const l = await ctx.newPage()
+    watch(l)
+    await l.goto(BASE + '/ui/schedules')
+    await l.getByRole('heading', { name: 'Schedules', exact: true }).waitFor()
+    check(!(await l.locator('.bottombar').isVisible()) && await l.locator('.sidebar').isVisible(), `${w}px uses the sidebar, not the bottom bar`)
+    const main = await l.locator('.main').boundingBox()
+    check(main && main.x < 400, `${w}px content stays left-aligned (main at x=${main?.x})`)
+    await fits(l, `${w}px schedules`)
+    check(await l.locator('.sidebar').getByRole('radiogroup', { name: 'Theme' }).isVisible(), `${w}px sidebar has the theme switch`)
+    if (w === 1440) {
+      check(await l.getByRole('button', { name: `Run ${MORNING} now` }).isVisible(), '1440px shows a row\'s actions without a swipe')
+      await shoot(l, `laptop-${w}`)
+    } else await l.screenshot({ path: `${SHOTS}/laptop-${w}.png` })
+    await ctx.close()
+  }
+
+  check(errors.length === 0, `no console errors${errors.length ? ': ' + errors.join(' | ') : ''}`)
+} catch (e) {
+  console.log('FAIL', e)
+  failures++
+} finally {
+  await browser.close()
+}
+console.log(failures ? `${failures} failed` : 'all passed')
+process.exit(failures ? 1 : 0)

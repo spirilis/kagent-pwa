@@ -1,0 +1,90 @@
+{{- $fullname := include "kagent-pwa.fullname" . -}}
+{{- $ns := .Release.Namespace -}}
+{{- $tls := include "kagent-pwa.tlsSecretName" . -}}
+{{ .Chart.Name }} {{ .Chart.AppVersion }} deployed as {{ $fullname }} in namespace {{ $ns }}.
+{{- if or .Values.ingress.enabled .Values.gateway.enabled }}
+
+  App URL: https://{{ .Values.host }}/ui/
+{{- end }}
+
+  Works in namespace {{ include "kagent-pwa.appNamespace" . }} against {{ .Values.controller.url }} (identity mode {{ .Values.controller.identity.mode }}).
+  Sign-in:{{ if .Values.local.enabled }} local users{{ end }}{{ if and .Values.local.enabled .Values.oauth.enabled }} +{{ end }}{{ if .Values.oauth.enabled }} OAuth ({{ range $i, $p := .Values.oauth.providers }}{{ if $i }}, {{ end }}{{ $p.name }}{{ end }}; store {{ .Values.oauth.store }}){{ end }}.
+{{- if .Values.oauth.enabled }}
+  OAuth issuer: {{ include "kagent-pwa.issuer" . }}
+  Register each provider's OAuth app with callback {{ include "kagent-pwa.issuer" . }}/callback
+{{- if include "kagent-pwa.boltStore" . }}
+{{- if .Values.persistence.enabled }}
+  OAuth state: BoltDB on PVC {{ include "kagent-pwa.pvcName" . }} (one replica, Recreate).
+{{- else }}
+  OAuth state: BoltDB on an emptyDir; everyone signs in again after the pod is replaced.
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if .Values.rbac.create }}
+  Typed-in egress credentials: on (Role {{ $fullname }} in {{ include "kagent-pwa.appNamespace" . }}).
+{{- else }}
+  Typed-in egress credentials: off (rbac.create=false; kube.disabled in the config).
+{{- end }}
+{{- if .Values.existingSecret }}
+  Credentials: Secret "{{ .Values.existingSecret }}". After changing it, run
+    kubectl -n {{ $ns }} rollout restart deployment/{{ $fullname }}
+{{- end }}
+
+{{- if .Values.ingress.enabled }}
+
+  Exposure: Ingress ({{ .Values.ingress.className | default "default class" }})
+  {{- if .Values.certManager.enabled }}
+  TLS: a Certificate was created; cert-manager will write Secret
+  "{{ $tls }}" via
+  {{ .Values.certManager.issuerRef.kind }} "{{ .Values.certManager.issuerRef.name }}", and the Ingress uses it.
+  {{- else if .Values.ingress.tls }}
+  TLS: the Ingress expects Secret "{{ $tls }}" to exist.
+  {{- end }}
+{{- end }}
+
+{{- if .Values.gateway.enabled }}
+
+  Exposure: Gateway API (HTTPRoute -> {{ range $i, $r := .Values.gateway.parentRefs }}{{ if $i }}, {{ end }}{{ with $r.namespace }}{{ . }}/{{ end }}{{ $r.name }}{{ with $r.sectionName }}:{{ . }}{{ end }}{{ end }})
+  {{- if .Values.gateway.httpRedirect.enabled }}
+  HTTP -> HTTPS: {{ $fullname }}-redirect answers on listener "{{ .Values.gateway.httpRedirect.sectionName }}" with a 301.
+  {{- end }}
+  {{- if .Values.certManager.enabled }}
+  {{- $gw := index .Values.gateway.parentRefs 0 }}
+  {{- $gwNs := $gw.namespace | default $ns }}
+  {{- $listener := $gw.sectionName | default "https" }}
+  TLS: a Certificate was created; cert-manager will write Secret
+  "{{ $tls }}" in namespace "{{ $ns }}".
+  The Gateway's {{ $listener }} listener must list it in its certificateRefs.
+  Once the Certificate is Ready, append it with a JSON patch (never a merge
+  patch, which would replace the listener's other certificates; and never
+  before the Secret exists, which invalidates the whole listener):
+
+    kubectl -n {{ $ns }} wait certificate/{{ $fullname }} --for=condition=Ready --timeout=5m
+    idx=$(kubectl -n {{ $gwNs }} get gateway {{ $gw.name }} -o json \
+      | jq '.spec.listeners | map(.name) | index("{{ $listener }}")')
+    kubectl -n {{ $gwNs }} patch gateway {{ $gw.name }} --type=json -p "[{\"op\":\"add\",\"path\":\"/spec/listeners/${idx}/tls/certificateRefs/-\",\"value\":{\"group\":\"\",\"kind\":\"Secret\",\"name\":\"{{ $tls }}\",\"namespace\":\"{{ $ns }}\"}}]"
+
+  (Skip the patch if the listener already references it. If the Gateway
+  belongs to a Helm release, add the same certificateRef to its values.)
+  {{- if and (ne $gwNs $ns) (not .Values.gateway.referenceGrant.enabled) }}
+  The Gateway is in namespace {{ $gwNs }}: also enable gateway.referenceGrant
+  so it may read that Secret.
+  {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- if .Values.dnsEndpoint.enabled }}
+
+  DNS: DNSEndpoint "{{ $fullname }}" was created for ExternalDNS (crd source).
+{{- end }}
+
+  In-cluster address: http://{{ $fullname }}.{{ $ns }}.svc:{{ .Values.service.port }}/ui/
+  Metrics: http://{{ $fullname }}.{{ $ns }}.svc:{{ .Values.service.metricsPort }}/metrics
+{{- if eq .Values.service.type "ClusterIP" }}
+  Local access:
+    kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
+    then open http://localhost:8080/ui/
+{{- else }}
+  Service type {{ .Values.service.type }}; find its node port / external address with:
+    kubectl -n {{ $ns }} get svc {{ $fullname }}
+{{- end }}

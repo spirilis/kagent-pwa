@@ -1,0 +1,7 @@
+kagent-pwa
+web/node_modules
+web/dist
+web/e2e-shots
+.tmp
+go.work
+go.work.sum

@@ -1,0 +1,85 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
+	"github.com/spirilis/kagent-pwa/internal/identity"
+	"github.com/spirilis/kagent-pwa/internal/manualsecret"
+	"github.com/spirilis/kagent-pwa/internal/metrics"
+)
+
+// secretsMethod is how a typed-in credential write is named to the Authorizer (the RBAC hook). FUTURE: a
+// SubjectAccessReview for update secrets in the namespace, as the user, before kagent-pwa writes with its own
+// ServiceAccount.
+var secretsMethod = grpcproxy.Method{Verb: "update", Resource: "secrets"}
+
+// GET /api/v1/egress-secrets/{policy}: which keys of <policy>-userui-manual hold a value (never the values).
+func (s *Server) getEgressSecret(w http.ResponseWriter, r *http.Request) {
+	if s.Secrets == nil {
+		problem(w, http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to")
+		return
+	}
+	st, err := s.Secrets.Get(r.Context(), r.PathValue("policy"))
+	if err != nil {
+		secretProblem(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+type putEgressSecret struct {
+	Keys   []string          `json:"keys"`   // every key the policy's rules reference; others are removed
+	Values map[string]string `json:"values"` // new or replaced values only
+}
+
+// PUT /api/v1/egress-secrets/{policy}: write the values typed into the policy's "Enter value" rules.
+func (s *Server) putEgressSecret(w http.ResponseWriter, r *http.Request) {
+	if s.Secrets == nil {
+		problem(w, http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to")
+		return
+	}
+	u, _ := identity.FromContext(r.Context())
+	if s.Authz != nil {
+		if err := s.Authz.Authorize(r.Context(), u, "egress-secrets", secretsMethod); err != nil {
+			problem(w, http.StatusForbidden, "forbidden", err.Error())
+			return
+		}
+	}
+	var in putEgressSecret
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		problem(w, http.StatusBadRequest, "bad_request", "body must be {keys, values}")
+		return
+	}
+	policy := r.PathValue("policy")
+	st, err := s.Secrets.Put(r.Context(), policy, in.Keys, in.Values, u)
+	if err != nil {
+		metrics.EgressSecretWrites.WithLabelValues("error").Inc()
+		s.log().Warn("egress secret write refused", "user", u.Name, "policy", policy, "err", err)
+		secretProblem(w, err)
+		return
+	}
+	metrics.EgressSecretWrites.WithLabelValues("ok").Inc()
+	// The keys only: values are never logged.
+	s.log().Info("egress secret written", "user", u.Name, "secret", st.Namespace+"/"+st.Name, "keys", st.Keys, "changed", len(in.Values))
+	writeJSON(w, http.StatusOK, st)
+}
+
+func secretProblem(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, manualsecret.ErrInvalid):
+		problem(w, http.StatusBadRequest, "invalid", err.Error())
+	case errors.Is(err, manualsecret.ErrPolicyNotFound):
+		problem(w, http.StatusNotFound, "policy_not_found", err.Error())
+	case errors.Is(err, manualsecret.ErrNotOurs):
+		problem(w, http.StatusConflict, "not_managed", "a Secret of that name exists and was not created by kagent-pwa; it is left alone")
+	case errors.Is(err, manualsecret.ErrConflict):
+		problem(w, http.StatusConflict, "conflict", "the Secret changed while saving; try again")
+	default:
+		problem(w, http.StatusBadGateway, "kubernetes", "the Kubernetes API refused or failed: "+err.Error())
+	}
+}

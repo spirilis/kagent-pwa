@@ -1,0 +1,151 @@
+{{- include "kagent-pwa.validate" . }}
+{{- $secretName := include "kagent-pwa.secretName" . }}
+{{- $pgCA := and (include "kagent-pwa.postgresStore" .) .Values.oauth.postgres.ca.secretName }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kagent-pwa.fullname" . }}
+  labels:
+    {{- include "kagent-pwa.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  {{- if and .Values.persistence.enabled (include "kagent-pwa.boltStore" .) }}
+  # One BoltDB writer on a ReadWriteOnce volume: the old pod must be gone
+  # before the new one opens the file.
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "kagent-pwa.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kagent-pwa.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # Roll pods when the config or the chart-managed Secret changes. An
+        # existingSecret can't be seen here: restart the rollout after editing it.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if include "kagent-pwa.managedSecret" . }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "kagent-pwa.serviceAccountName" . }}
+      # The token is needed only to write the Secrets of typed-in egress
+      # credentials (rbac.create).
+      automountServiceAccountToken: {{ .Values.rbac.create }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: kagent-pwa
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            - name: KAGENT_PWA_CONFIG
+              value: /etc/kagent-pwa/config/config.yaml
+            {{- with .Values.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kagent-pwa/config
+              readOnly: true
+            {{- if $secretName }}
+            - name: secret
+              mountPath: {{ include "kagent-pwa.secretDir" . }}
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if include "kagent-pwa.boltStore" . }}
+            - name: oauth-data
+              mountPath: {{ dir .Values.oauth.bolt.dbPath }}
+            {{- end }}
+            {{- if $pgCA }}
+            - name: postgres-ca
+              mountPath: {{ .Values.oauth.postgres.ca.mountPath }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "kagent-pwa.fullname" . }}
+        {{- if $secretName }}
+        - name: secret
+          secret:
+            secretName: {{ $secretName }}
+        {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if include "kagent-pwa.boltStore" . }}
+        - name: oauth-data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "kagent-pwa.pvcName" . }}
+          {{- else }}
+          # No persistence: OAuth clients and sign-ins are lost when the pod
+          # is replaced, and everyone signs in again.
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
+        {{- if $pgCA }}
+        # Only the CA certificate: the source Secret (e.g. CNPG's
+        # db-server-tls) also holds the server's private key.
+        - name: postgres-ca
+          secret:
+            secretName: {{ .Values.oauth.postgres.ca.secretName }}
+            items:
+              - key: {{ .Values.oauth.postgres.ca.key }}
+                path: {{ .Values.oauth.postgres.ca.key }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

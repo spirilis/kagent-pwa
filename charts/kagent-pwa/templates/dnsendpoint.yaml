@@ -1,0 +1,25 @@
+{{- /*
+ExternalDNS DNSEndpoint (crd source). The CRD is often not installed, so
+nothing renders unless dnsEndpoint.enabled. The spec is rendered verbatim
+through `tpl`, so it may reference values such as {{ .Values.host }}.
+*/ -}}
+{{- if .Values.dnsEndpoint.enabled }}
+{{- if not (.Values.dnsEndpoint.spec | default dict).endpoints }}
+{{- fail "dnsEndpoint.enabled requires dnsEndpoint.spec with at least one entry in endpoints" }}
+{{- end }}
+apiVersion: externaldns.k8s.io/v1alpha1
+kind: DNSEndpoint
+metadata:
+  name: {{ include "kagent-pwa.fullname" . }}
+  labels:
+    {{- include "kagent-pwa.labels" . | nindent 4 }}
+    {{- with .Values.dnsEndpoint.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  {{- with .Values.dnsEndpoint.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- tpl (toYaml .Values.dnsEndpoint.spec) . | nindent 2 }}
+{{- end }}

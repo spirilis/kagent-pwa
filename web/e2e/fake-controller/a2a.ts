@@ -1,0 +1,691 @@
+/**
+ * lf.a2a.v1.A2AService, shaped like kagent's gateway in front of an ADK runtime.
+ *
+ * What a real turn looks like on the wire (go/core/internal/a2agateway and
+ * go/adk/pkg/a2a/executor.go), which is what this reproduces:
+ *
+ *   task            SUBMITTED, history = [the user's message]
+ *   statusUpdate    WORKING
+ *   artifactUpdate  data part {id,name,args}      part-type function_call
+ *   artifactUpdate  data part {id,name,response}  part-type function_response
+ *   artifactUpdate  id=A "chunk"                  (first, append=false)
+ *   artifactUpdate  id=A " chunk"                 append=true   (x N)
+ *   artifactUpdate  id=A "<full text>"            append=false, lastChunk=true
+ *   task            COMPLETED / INPUT_REQUIRED    the persisted task
+ *
+ * The last frame is a whole Task, not a statusUpdate: the gateway's `observe()`
+ * swallows the runtime's quiescent status update and yields the stored task
+ * instead. Every history message, status message and artifact carries
+ * `kagent.dev/a2a/timeline-position`; status messages move into history when the
+ * next status update arrives (a2a-go `applyShallowStatusUpdate`).
+ *
+ * A turn runs detached from the RPC that started it, so a client that
+ * disconnects mid-stream still leaves a complete task for `ListTasks`.
+ */
+import { clone as pbClone, create, fromJson, type JsonObject, type MessageInitShape } from "@bufbuild/protobuf";
+import { ValueSchema } from "@bufbuild/protobuf/wkt";
+import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
+import {
+  A2AService,
+  ArtifactSchema,
+  ListTasksResponseSchema,
+  MessageSchema,
+  PartSchema,
+  Role,
+  StreamResponseSchema,
+  TaskSchema,
+  TaskState,
+  type Artifact,
+  type Message,
+  type Part,
+  type StreamResponse,
+  type Task,
+  type TaskStatus,
+} from "../../src/gen/a2a_pb";
+import { ErrorInfoSchema } from "../../src/gen/google/rpc/error_details_pb";
+import { caller } from "./identity";
+import { NAMESPACE, refKey, state, visibleTo, type Json, type K8sObject, type SessionRow, type TaskRecord } from "./data";
+import { encodePageToken, decodePageToken, isDnsLabel, isDnsSubdomain, sleep, timelinePosition, ts, uuidv4, uuidv7 } from "./util";
+
+export const HITL_URI = "https://kagent.dev/extensions/hitl/v1";
+const PART_TYPE = "kagent.dev/a2a/part-type";
+const POSITION = "kagent.dev/a2a/timeline-position";
+const TASK_CREATED_AT = "kagent.dev/a2a/task-created-at";
+
+/** Delays, in ms. Small enough for tests, large enough to watch tokens arrive. */
+const DELAY = { working: 120, tool: 200, chunk: 80 };
+
+// ---------------------------------------------------------------------------
+// Parts and messages
+// ---------------------------------------------------------------------------
+
+const textPart = (text: string): Part => create(PartSchema, { content: { case: "text", value: text } });
+
+function dataPart(kind: "function_call" | "function_response", data: Json): Part {
+  return create(PartSchema, {
+    content: { case: "data", value: fromJson(ValueSchema, data as JsonObject) },
+    metadata: { [PART_TYPE]: kind },
+  });
+}
+
+const toolCall = (id: string, name: string, args: Json) => dataPart("function_call", { id, name, args });
+const toolResult = (id: string, name: string, response: Json) => dataPart("function_response", { id, name, response });
+
+function artifact(parts: Part[], at = Date.now(), id = uuidv7(at)): Artifact {
+  return create(ArtifactSchema, { artifactId: id, parts, metadata: { [POSITION]: timelinePosition(at) } });
+}
+
+function status(state: TaskState, message?: Message): TaskStatus {
+  return { $typeName: "lf.a2a.v1.TaskStatus", state, message, timestamp: ts(Date.now()) };
+}
+
+function agentMessage(task: Task, parts: Part[], hitl?: Json): Message {
+  return create(MessageSchema, {
+    messageId: uuidv4(),
+    contextId: task.contextId,
+    taskId: task.id,
+    role: Role.AGENT,
+    parts,
+    metadata: { [POSITION]: timelinePosition(), ...(hitl ? { [HITL_URI]: hitl as JsonObject } : {}) },
+    extensions: hitl ? [HITL_URI] : [],
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Canned behaviour
+// ---------------------------------------------------------------------------
+
+interface Script {
+  tool: string;
+  args: Json;
+  result: Json;
+  answer: string;
+}
+
+function templateSpecOf(agent: K8sObject | undefined): Json {
+  const template = (agent?.spec.template ?? {}) as { inline?: Json; ref?: { name: string } };
+  if (template.inline) return template.inline;
+  if (template.ref) return state.templates.get(refKey(agent!.metadata.namespace, template.ref.name))?.spec ?? {};
+  return {};
+}
+
+function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
+  const bindings = (templateSpecOf(agent).tools as { mcp?: { server?: { name?: string }; tools?: string[] } }[] | undefined) ?? [];
+  const server = bindings[0]?.mcp?.server?.name ?? "kagent-tool-server";
+  const first = bindings[0]?.mcp?.tools?.[0];
+  const subject = prompt.trim().replace(/\s+/g, " ").slice(0, 60);
+  if (server === "grafana-mcp" || first?.startsWith("grafana")) {
+    return {
+      tool: first ?? "grafana_query",
+      args: { query: 'sum(rate(http_requests_total{code=~"5.."}[5m])) by (cluster)' },
+      result: { result: "eu-west-1: 0.02 req/s, eu-west-2: 0.00 req/s, us-east-1: 0.01 req/s" },
+      answer: `Error rates are flat across all three clusters. eu-west-1 peaks at 0.02 req/s of 5xx, well under the alert threshold. Nothing needs attention for "${subject}".`,
+    };
+  }
+  if (server === "github-mcp") {
+    return {
+      tool: "list_pull_requests",
+      args: { repo: "kagent-dev/kagent", state: "merged", since: "24h" },
+      result: { result: "#2611 Add egress rules, #2614 Fix session rename, #2620 Bump Go to 1.26" },
+      answer: "## Release notes\n\n- **Egress policies** now support per-destination header rules (#2611).\n- Renaming a session no longer resets its updated time (#2614).\n- Built with Go 1.26 (#2620).",
+    };
+  }
+  return {
+    tool: first ?? "k8s_get_pods",
+    args: { namespace: "default" },
+    result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0\napi-5c6b2 1/1 Running 2\nworker-9a1e4 1/1 Running 0" },
+    answer: `All 3 pods in **default** are Running. api-5c6b2 restarted twice in the last day; its events show a liveness probe timeout at 03:12 UTC, which has not recurred. Nothing else needs attention for "${subject}".`,
+  };
+}
+
+/** Splits an answer into ~6 streamed chunks on word boundaries. */
+function chunks(text: string, count = 6): string[] {
+  const words = text.split(/(?=\s)/);
+  const per = Math.max(1, Math.ceil(words.length / count));
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i += per) out.push(words.slice(i, i + per).join(""));
+  return out;
+}
+
+const wantsApproval = (text: string) => /\bapprove\b/i.test(text);
+const wantsQuestion = (text: string) => /\bask\b/i.test(text);
+
+// ---------------------------------------------------------------------------
+// Turns: a detached producer fanning frames out to any number of streams
+// ---------------------------------------------------------------------------
+
+class Feed {
+  private items: StreamResponse[] = [];
+  private wake: (() => void) | undefined;
+  private closed = false;
+
+  push(frame: StreamResponse): void {
+    this.items.push(frame);
+    this.wake?.();
+  }
+
+  close(): void {
+    this.closed = true;
+    this.wake?.();
+  }
+
+  async *drain(signal: AbortSignal): AsyncGenerator<StreamResponse> {
+    while (!signal.aborted) {
+      const next = this.items.shift();
+      if (next) {
+        yield next;
+        continue;
+      }
+      if (this.closed) return;
+      await new Promise<void>((resolve) => {
+        this.wake = resolve;
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+      this.wake = undefined;
+    }
+  }
+}
+
+interface Turn {
+  feeds: Set<Feed>;
+  abort: AbortController;
+}
+
+/** Running turns, by task id. */
+const turns = new Map<string, Turn>();
+
+/** A pending HITL request, by task id. */
+interface Pending {
+  kind: "tool_approval" | "ask_user";
+  requestId: string;
+  callId: string;
+  tool: string;
+  args: Json;
+  script: Script;
+}
+const pending = new Map<string, Pending>();
+
+export function resetA2A(): void {
+  for (const turn of turns.values()) turn.abort.abort(new Error("reset"));
+  turns.clear();
+  pending.clear();
+}
+
+function snapshot(task: Task): Task {
+  return pbClone(TaskSchema, task);
+}
+
+function frame(payload: MessageInitShape<typeof StreamResponseSchema>["payload"]): StreamResponse {
+  return create(StreamResponseSchema, { payload });
+}
+
+/** Applies a status update the way a2a-go does: the old status message moves to history. */
+function applyStatus(task: Task, next: TaskStatus): void {
+  if (task.status?.message) task.history.push(task.status.message);
+  task.status = next;
+}
+
+/** Applies an artifact update the way a2a-go does. */
+function applyArtifact(task: Task, update: Artifact, append: boolean): void {
+  const at = task.artifacts.findIndex((a) => a.artifactId === update.artifactId);
+  if (at < 0) {
+    task.artifacts.push(update);
+  } else if (!append) {
+    task.artifacts[at] = update;
+  } else {
+    const existing = task.artifacts[at];
+    existing.parts.push(...update.parts);
+    existing.metadata = { ...(existing.metadata ?? {}), ...(update.metadata ?? {}) };
+  }
+}
+
+class Emitter {
+  constructor(private readonly rec: TaskRecord, private readonly turn: Turn | undefined) {}
+
+  private send(f: StreamResponse): void {
+    for (const feed of this.turn?.feeds ?? []) feed.push(f);
+  }
+
+  get signal(): AbortSignal | undefined {
+    return this.turn?.abort.signal;
+  }
+
+  async pause(ms: number): Promise<void> {
+    if (this.turn) await sleep(ms, this.turn.abort.signal);
+  }
+
+  task(): void {
+    this.send(frame({ case: "task", value: snapshot(this.rec.task) }));
+  }
+
+  status(next: TaskStatus): void {
+    applyStatus(this.rec.task, next);
+    this.send(frame({ case: "statusUpdate", value: { taskId: this.rec.task.id, contextId: this.rec.task.contextId, status: next } }));
+  }
+
+  artifact(update: Artifact, append: boolean, lastChunk: boolean): void {
+    applyArtifact(this.rec.task, pbClone(ArtifactSchema, update), append);
+    this.send(frame({ case: "artifactUpdate", value: { taskId: this.rec.task.id, contextId: this.rec.task.contextId, artifact: update, append, lastChunk } }));
+  }
+
+  /** The gateway's terminal frame: the stored task, after the quiescent status. */
+  finish(next: TaskStatus): void {
+    applyStatus(this.rec.task, next);
+    touchSession(this.rec.sessionId);
+    this.task();
+  }
+
+  async stream(text: string): Promise<void> {
+    const id = uuidv7();
+    const pieces = chunks(text);
+    for (let i = 0; i < pieces.length; i += 1) {
+      this.artifact(artifact([textPart(pieces[i])], Date.now(), id), i > 0, false);
+      await this.pause(DELAY.chunk);
+    }
+    this.artifact(artifact([textPart(text)], Date.now(), id), false, true);
+  }
+}
+
+function touchSession(sessionId: string): void {
+  const session = state.sessions.get(sessionId);
+  if (session) session.updatedAt = Date.now();
+}
+
+/** Runs the agent side of a new turn. */
+async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: K8sObject | undefined, hitlActive: boolean): Promise<void> {
+  const script = scriptFor(agent, prompt);
+  await out.pause(DELAY.working);
+  out.status(status(TaskState.WORKING));
+  await out.pause(DELAY.tool);
+
+  if (wantsApproval(prompt)) {
+    const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+    const tool = "k8s_delete_pod";
+    const args = { namespace: "default", name: "api-5c6b2" };
+    out.artifact(artifact([toolCall(callId, tool, args)]), false, true);
+    await out.pause(DELAY.tool);
+    // ADK reports the pause as an errored FunctionResponse; the UI hides it.
+    out.artifact(artifact([toolResult(callId, tool, { error: `error tool "${tool}" requires confirmation, please approve or reject` })]), false, true);
+    await out.pause(DELAY.tool);
+    const requestId = `adk-${uuidv4()}`;
+    const text = `Approval is required for tool(s): ${tool}`;
+    pending.set(rec.task.id, { kind: "tool_approval", requestId, callId, tool, args, script });
+    // Without the A2A-Extensions header the runtime parks with prose only.
+    out.finish(status(TaskState.INPUT_REQUIRED, agentMessage(rec.task, [textPart(text)], hitlActive ? {
+      type: "tool_approval_request", hint: text,
+      tools: [{ id: requestId, call_id: callId, name: tool, args }],
+    } : undefined)));
+    return;
+  }
+
+  if (wantsQuestion(prompt)) {
+    const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+    const questions = [{ question: "Which namespace should I inspect?", choices: ["default", "kagent", "platform"], multiple: false }];
+    out.artifact(artifact([toolCall(callId, "ask_user", { questions })]), false, true);
+    await out.pause(DELAY.tool);
+    const requestId = `adk-${uuidv4()}`;
+    pending.set(rec.task.id, { kind: "ask_user", requestId, callId, tool: "ask_user", args: { questions }, script });
+    out.finish(status(TaskState.INPUT_REQUIRED, agentMessage(rec.task, [textPart(questions[0].question)], hitlActive ? {
+      type: "ask_user_request", id: requestId, questions,
+    } : undefined)));
+    return;
+  }
+
+  const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+  out.artifact(artifact([toolCall(callId, script.tool, script.args)]), false, true);
+  await out.pause(DELAY.tool);
+  out.artifact(artifact([toolResult(callId, script.tool, script.result)]), false, true);
+  await out.pause(DELAY.tool);
+  await out.stream(script.answer);
+  out.finish(status(TaskState.COMPLETED));
+}
+
+/** Runs the agent side of a resumed HITL turn. */
+async function runResume(out: Emitter, decision: Message, wait: Pending, payload: Json): Promise<void> {
+  // The executor re-emits the decision as a WORKING status message (executor.go).
+  decision.metadata = { ...(decision.metadata ?? {}), [POSITION]: timelinePosition() };
+  out.status(status(TaskState.WORKING, decision));
+  await out.pause(DELAY.tool);
+
+  if (wait.kind === "tool_approval") {
+    const approvals = (payload.approvals as { id: string; approved: boolean }[] | undefined) ?? [];
+    const approved = approvals.find((a) => a.id === wait.requestId)?.approved === true;
+    if (approved) {
+      out.artifact(artifact([toolResult(wait.callId, wait.tool, { result: `pod "${String(wait.args.name)}" deleted` })]), false, true);
+      await out.pause(DELAY.tool);
+      await out.stream(`Deleted pod ${String(wait.args.name)} in ${String(wait.args.namespace)}. Its ReplicaSet has already scheduled a replacement, which is Running and Ready.`);
+    } else {
+      out.artifact(artifact([toolResult(wait.callId, wait.tool, { error: `error tool "${wait.tool}" call is rejected` })]), false, true);
+      await out.pause(DELAY.tool);
+      await out.stream(`Okay, I skipped deleting ${String(wait.args.name)}. Nothing was changed.`);
+    }
+  } else {
+    const answers = (payload.answers as { answer?: string[] }[] | undefined) ?? [];
+    const choice = answers[0]?.answer?.join(", ") || "default";
+    out.artifact(artifact([toolResult(wait.callId, "ask_user", { answers: answers as unknown as Json[] })]), false, true);
+    await out.pause(DELAY.tool);
+    await out.stream(`Looking at ${choice}: every pod is Running and there are no Warning events in the last hour.`);
+  }
+  out.finish(status(TaskState.COMPLETED));
+}
+
+function startTurn(rec: TaskRecord, body: (out: Emitter) => Promise<void>, feed?: Feed): Turn {
+  const turn: Turn = { feeds: new Set(feed ? [feed] : []), abort: new AbortController() };
+  turns.set(rec.task.id, turn);
+  const out = new Emitter(rec, turn);
+  void body(out)
+    .catch((error: unknown) => {
+      if (turn.abort.signal.aborted) return;
+      console.error("fake-controller: turn failed", error);
+      out.finish(status(TaskState.FAILED, agentMessage(rec.task, [textPart("The fake runtime failed.")])));
+    })
+    .finally(() => {
+      turns.delete(rec.task.id);
+      for (const f of turn.feeds) f.close();
+    });
+  return turn;
+}
+
+// ---------------------------------------------------------------------------
+// Routing, sessions and refusals
+// ---------------------------------------------------------------------------
+
+function route(tenant: string): { namespace: string; name: string } {
+  const [namespace, name, extra] = tenant.split("/");
+  if (extra !== undefined || !namespace || !name || !isDnsLabel(namespace) || !isDnsSubdomain(name)) {
+    throw new ConnectError("Agent tenant must be namespace/name", Code.InvalidArgument);
+  }
+  return { namespace, name };
+}
+
+function sessionFor(tenant: string, contextId: string, user: string): SessionRow {
+  const agent = route(tenant);
+  const session = state.sessions.get(contextId);
+  if (!session || !visibleTo(session.creator, user) || session.agent.namespace !== agent.namespace || session.agent.name !== agent.name) {
+    throw new ConnectError("session not found", Code.NotFound);
+  }
+  return session;
+}
+
+function a2aError(message: string, code: Code, reason: string, metadata: Record<string, string> = {}): ConnectError {
+  return new ConnectError(message, code, undefined, [
+    { desc: ErrorInfoSchema, value: { reason, domain: "a2a-protocol.org", metadata } },
+  ]);
+}
+
+const turnActive = () =>
+  a2aError("an active turn already exists for this session", Code.FailedPrecondition, "UNSUPPORTED_OPERATION", { reason: "KAGENT_TURN_ACTIVE" });
+
+const isOpen = (s: TaskState | undefined) =>
+  s === TaskState.SUBMITTED || s === TaskState.WORKING || s === TaskState.INPUT_REQUIRED || s === TaskState.AUTH_REQUIRED;
+
+function tasksOf(sessionId: string): TaskRecord[] {
+  return [...state.tasks.values()].filter((r) => r.sessionId === sessionId).sort((a, b) => (a.task.id < b.task.id ? -1 : 1));
+}
+
+function taskFor(tenant: string, id: string, user: string): TaskRecord {
+  route(tenant);
+  const rec = state.tasks.get(id);
+  if (!rec || rec.tenant !== tenant || !visibleTo(state.sessions.get(rec.sessionId)?.creator ?? "", user)) {
+    throw a2aError("task not found", Code.NotFound, "TASK_NOT_FOUND");
+  }
+  return rec;
+}
+
+function shape(task: Task, includeArtifacts: boolean, historyLength?: number): Task {
+  const copy = snapshot(task);
+  if (!includeArtifacts) copy.artifacts = [];
+  if (historyLength !== undefined) copy.history = historyLength > 0 ? copy.history.slice(-historyLength) : [];
+  return copy;
+}
+
+function hitlPayload(message: Message): Json | undefined {
+  if (!message.extensions.includes(HITL_URI)) return undefined;
+  const raw = (message.metadata as Json | undefined)?.[HITL_URI];
+  if (!raw || typeof raw !== "object") return undefined;
+  const type = (raw as Json).type;
+  return type === "tool_approval_response" || type === "ask_user_response" ? (raw as Json) : undefined;
+}
+
+interface Prepared {
+  rec: TaskRecord;
+  body: (out: Emitter) => Promise<void>;
+  /** Whether the first frame is the new task (a resumed turn has none). */
+  opened: boolean;
+}
+
+/** Validates a send and lays the task down, the way PrepareSend does. */
+function prepareSend(tenant: string, message: Message | undefined, user: string, hitlActive: boolean): Prepared {
+  const agentRef = route(tenant);
+  const agent = state.agents.get(refKey(agentRef.namespace, agentRef.name));
+  if (!agent) throw new ConnectError(`Agent ${tenant} not found`, Code.NotFound);
+  if (!message || message.parts.length === 0) throw new ConnectError("message is required", Code.InvalidArgument);
+
+  let session: SessionRow;
+  if (message.contextId) {
+    session = sessionFor(tenant, message.contextId, user);
+  } else {
+    session = createSessionRow(agent, user, "");
+  }
+  const user_ = create(MessageSchema, {
+    ...message,
+    contextId: session.id,
+    role: Role.USER,
+    messageId: message.messageId || uuidv4(),
+    metadata: { ...(message.metadata ?? {}), [POSITION]: timelinePosition() },
+  });
+
+  const open = tasksOf(session.id).find((r) => isOpen(r.task.status?.state));
+
+  if (message.taskId) {
+    const rec = taskFor(tenant, message.taskId, user);
+    const wait = pending.get(rec.task.id);
+    if (rec.sessionId !== session.id) throw new ConnectError("task does not belong to this session", Code.InvalidArgument);
+    if (rec.task.status?.state !== TaskState.INPUT_REQUIRED || !wait) throw turnActive();
+    const payload = hitlPayload(user_);
+    if (!payload) throw new ConnectError("a HITL response declaring the extension is required to resume this task", Code.InvalidArgument);
+    if (wait.kind === "tool_approval" && payload.type !== "tool_approval_response") throw new ConnectError("expected a tool_approval_response", Code.InvalidArgument);
+    if (wait.kind === "ask_user" && (payload.type !== "ask_user_response" || payload.id !== wait.requestId)) {
+      throw new ConnectError("ask_user_response does not answer the pending request", Code.InvalidArgument);
+    }
+    user_.taskId = rec.task.id;
+    pending.delete(rec.task.id);
+    return { rec, opened: false, body: (out) => runResume(out, user_, wait, payload) };
+  }
+
+  if (open) throw turnActive();
+
+  const now = Date.now();
+  const id = uuidv7(now);
+  user_.taskId = id;
+  const task = create(TaskSchema, {
+    id,
+    contextId: session.id,
+    status: status(TaskState.SUBMITTED),
+    history: [user_],
+    metadata: { [TASK_CREATED_AT]: new Date(now).toISOString() },
+  });
+  const rec: TaskRecord = { task, tenant, sessionId: session.id, owner: user };
+  state.tasks.set(id, rec);
+  touchSession(session.id);
+  const prompt = user_.parts.map((p) => (p.content.case === "text" ? p.content.value : "")).join(" ");
+  return { rec, opened: true, body: (out) => runNewTurn(out, rec, prompt, agent, hitlActive) };
+}
+
+export function createSessionRow(agent: K8sObject, user: string, name: string): SessionRow {
+  const now = Date.now();
+  const id = uuidv7(now);
+  const row: SessionRow = {
+    id,
+    creator: user,
+    agent: { namespace: agent.metadata.namespace, name: agent.metadata.name },
+    agentUid: agent.metadata.uid ?? "",
+    preparedRevision: String((agent.status as Json | undefined)?.latestSuccessfulRevision ?? ""),
+    a2aAuthority: `${agent.metadata.name.slice(0, 40)}-${id.slice(-8)}.${agent.metadata.namespace}.svc.cluster.local:8080`,
+    name,
+    createdAt: now,
+    updatedAt: now,
+  };
+  state.sessions.set(id, row);
+  return row;
+}
+
+// ---------------------------------------------------------------------------
+// Seeded conversations (no streaming, written straight to the store)
+// ---------------------------------------------------------------------------
+
+/**
+ * Writes a completed conversation turn into a session: the user's prompt, a
+ * tool call and result, and the answer. Returns the task id.
+ * `finishAfterMs` leaves the task WORKING and completes it later (scheduled runs).
+ */
+export function seedConversation(session: SessionRow, prompt: string, at: number, finishAfterMs?: number): string {
+  const agent = state.agents.get(refKey(session.agent.namespace, session.agent.name));
+  const script = scriptFor(agent, prompt);
+  const id = uuidv7(at);
+  const tenant = refKey(session.agent.namespace, session.agent.name);
+  const user = create(MessageSchema, {
+    messageId: uuidv4(), contextId: session.id, taskId: id, role: Role.USER,
+    parts: [textPart(prompt)], metadata: { [POSITION]: timelinePosition(at) },
+  });
+  const task = create(TaskSchema, {
+    id, contextId: session.id,
+    status: { state: TaskState.WORKING, timestamp: ts(at + 1_000) },
+    history: [user],
+    metadata: { [TASK_CREATED_AT]: new Date(at).toISOString() },
+  });
+  const rec: TaskRecord = { task, tenant, sessionId: session.id, owner: session.creator };
+  state.tasks.set(id, rec);
+
+  const complete = (doneAt: number) => {
+    const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+    task.artifacts.push(
+      artifact([toolCall(callId, script.tool, script.args)], doneAt - 3_000),
+      artifact([toolResult(callId, script.tool, script.result)], doneAt - 2_000),
+      artifact([textPart(script.answer)], doneAt - 1_000),
+    );
+    task.status = { $typeName: "lf.a2a.v1.TaskStatus", state: TaskState.COMPLETED, timestamp: ts(doneAt) };
+    session.updatedAt = Math.max(session.updatedAt, doneAt);
+  };
+  if (finishAfterMs === undefined) complete(at + 41_000);
+  else setTimeout(() => complete(Date.now()), finishAfterMs);
+  return id;
+}
+
+/** The demo conversations behind the seeded sessions. */
+export function seedConversations(): void {
+  for (const session of [...state.sessions.values()]) {
+    const prompt = session.agent.name === "release-notes"
+      ? "Draft release notes for what merged yesterday."
+      : session.name === "Morning cluster health report"
+        ? "Summarize cluster health: failing pods, recent warnings and anything that changed overnight."
+        : "Are any pods in default unhealthy?";
+    const taskId = seedConversation(session, prompt, session.createdAt);
+    for (const execution of state.executions.values()) {
+      if (execution.sessionId === session.id) execution.taskId = taskId;
+    }
+  }
+  void NAMESPACE;
+}
+
+// ---------------------------------------------------------------------------
+// The service
+// ---------------------------------------------------------------------------
+
+/** Whether the call activated the HITL extension (`A2A-Extensions` header). */
+const hitlActivated = (context: HandlerContext) =>
+  (context.requestHeader.get("a2a-extensions") ?? "").split(",").some((uri) => uri.trim() === HITL_URI);
+
+async function* follow(feed: Feed, context: HandlerContext): AsyncGenerator<StreamResponse> {
+  yield* feed.drain(context.signal);
+}
+
+export const a2aService: Partial<ServiceImpl<typeof A2AService>> = {
+  async *sendStreamingMessage(request, context) {
+    const user = caller(context).user;
+    const prepared = prepareSend(request.tenant, request.message, user, hitlActivated(context));
+    const feed = new Feed();
+    if (prepared.opened) feed.push(frame({ case: "task", value: snapshot(prepared.rec.task) }));
+    startTurn(prepared.rec, prepared.body, feed);
+    yield* follow(feed, context);
+  },
+
+  async sendMessage(request, context) {
+    const user = caller(context).user;
+    const prepared = prepareSend(request.tenant, request.message, user, hitlActivated(context));
+    const feed = new Feed();
+    startTurn(prepared.rec, prepared.body, feed);
+    for await (const _ of feed.drain(context.signal)) void _;
+    return { payload: { case: "task", value: snapshot(prepared.rec.task) } };
+  },
+
+  getTask(request, context) {
+    const rec = taskFor(request.tenant, request.id, caller(context).user);
+    return shape(rec.task, true, request.historyLength);
+  },
+
+  listTasks(request, context) {
+    const user = caller(context).user;
+    const agent = route(request.tenant);
+    const size = request.pageSize ?? 50;
+    if (size < 1 || size > 100) throw new ConnectError("page size must be between 1 and 100", Code.InvalidArgument);
+    let records: TaskRecord[];
+    if (request.contextId) {
+      records = tasksOf(sessionFor(request.tenant, request.contextId, user).id);
+    } else {
+      records = [...state.tasks.values()]
+        .filter((r) => r.tenant === refKey(agent.namespace, agent.name) && visibleTo(state.sessions.get(r.sessionId)?.creator ?? "", user))
+        .sort((a, b) => (a.task.id < b.task.id ? -1 : 1));
+    }
+    if (request.status !== TaskState.UNSPECIFIED) records = records.filter((r) => r.task.status?.state === request.status);
+    const total = records.length;
+    let after: string;
+    try {
+      after = decodePageToken(request.pageToken);
+    } catch {
+      throw new ConnectError("invalid page token", Code.InvalidArgument);
+    }
+    if (after) records = records.filter((r) => r.task.id > after);
+    const pageRows = records.slice(0, size);
+    const more = records.length > size;
+    return create(ListTasksResponseSchema, {
+      tasks: pageRows.map((r) => shape(r.task, request.includeArtifacts === true, request.historyLength)),
+      nextPageToken: more ? encodePageToken(pageRows[pageRows.length - 1].task.id) : "",
+      pageSize: size,
+      totalSize: total,
+    });
+  },
+
+  cancelTask(request, context) {
+    const rec = taskFor(request.tenant, request.id, caller(context).user);
+    if (!isOpen(rec.task.status?.state)) {
+      throw a2aError("task cannot be canceled", Code.FailedPrecondition, "TASK_NOT_CANCELABLE");
+    }
+    const turn = turns.get(rec.task.id);
+    turn?.abort.abort(new Error("canceled"));
+    pending.delete(rec.task.id);
+    applyStatus(rec.task, status(TaskState.CANCELED));
+    if (turn) {
+      for (const feed of turn.feeds) {
+        feed.push(frame({ case: "task", value: snapshot(rec.task) }));
+        feed.close();
+      }
+      turns.delete(rec.task.id);
+    }
+    return snapshot(rec.task);
+  },
+
+  async *subscribeToTask(request, context) {
+    const rec = taskFor(request.tenant, request.id, caller(context).user);
+    yield frame({ case: "task", value: snapshot(rec.task) });
+    const turn = turns.get(rec.task.id);
+    if (!turn) return;
+    const feed = new Feed();
+    turn.feeds.add(feed);
+    try {
+      yield* follow(feed, context);
+    } finally {
+      turn.feeds.delete(feed);
+    }
+  },
+};

@@ -1,0 +1,9 @@
+/kagent-pwa
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+web/e2e-shots/
+/.tmp/
+go.work
+go.work.sum
+deploy/values-linode.yaml

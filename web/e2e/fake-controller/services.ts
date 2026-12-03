@@ -1,0 +1,560 @@
+/**
+ * The kagent.api.v1 services the PWA uses, over the in-memory state in data.ts.
+ * Error codes follow go/core/internal/grpcserver and its services.
+ */
+import { clone as pbClone, create, type JsonObject } from "@bufbuild/protobuf";
+import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
+import { SystemService } from "../../src/gen/kagent/api/v1/system_pb";
+import { AgentService } from "../../src/gen/kagent/api/v1/agents_pb";
+import { AgentTemplateService } from "../../src/gen/kagent/api/v1/agent_templates_pb";
+import { SessionService } from "../../src/gen/kagent/api/v1/sessions_pb";
+import { RuntimeOperation, RuntimeState } from "../../src/gen/kagent/api/v1/runtime_pb";
+import {
+  ScheduledRunExecutionSchema,
+  ScheduledRunExecutionState,
+  ScheduledRunSchema,
+  ScheduledRunService,
+  type ScheduledRun,
+  type ScheduledRunConfig,
+  type ScheduledRunExecution,
+} from "../../src/gen/kagent/api/v1/scheduled_runs_pb";
+import { ToolService } from "../../src/gen/kagent/api/v1/tools_pb";
+import { EgressPolicyService } from "../../src/gen/kagent/api/v1/egress_policies_pb";
+import { caller } from "./identity";
+import {
+  NAMESPACES,
+  SEEDED,
+  egressCondition,
+  nextResourceVersion,
+  refKey,
+  remoteMcpServer,
+  reportedCreator,
+  state,
+  visibleTo,
+  type Json,
+  type K8sObject,
+  type SessionRow,
+} from "./data";
+import { createSessionRow, seedConversation } from "./a2a";
+import { KAGENT_API_VERSION, clone, invalid, isUuid, json, nextCronTime, notFound, page, requireRef, structured, ts, uuidv7 } from "./util";
+
+export const START = new Date();
+
+// ---------------------------------------------------------------------------
+// System
+// ---------------------------------------------------------------------------
+
+export const systemService: Partial<ServiceImpl<typeof SystemService>> = {
+  getVersion: () => ({ kagentVersion: "fake-controller", gitCommit: "fake", buildDate: START.toISOString() }),
+  getCurrentUser: (_request, context) => ({ claims: json(caller(context).claims) }),
+  listNamespaces: (_request, context) => {
+    caller(context);
+    return { namespaces: NAMESPACES };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Agents and templates
+// ---------------------------------------------------------------------------
+
+const agentMessage = (a: K8sObject) => ({
+  ref: { namespace: a.metadata.namespace, name: a.metadata.name },
+  resource: structured("Agent", a),
+});
+
+function valueOf(resource: { value?: JsonObject } | undefined, what: string): K8sObject {
+  if (!resource?.value) throw invalid(`A ${what} resource is required`);
+  return clone(resource.value) as unknown as K8sObject;
+}
+
+function stableHash(text: string): string {
+  let hash = 0;
+  for (const char of text) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+}
+
+export const agentService: Partial<ServiceImpl<typeof AgentService>> = {
+  listAgents(request, context) {
+    caller(context);
+    const agents = [...state.agents.values()]
+      .filter((a) => !request.namespace || a.metadata.namespace === request.namespace)
+      .sort((x, y) => refKey(x.metadata.namespace, x.metadata.name).localeCompare(refKey(y.metadata.namespace, y.metadata.name)));
+    return { agents: agents.map(agentMessage), page: {} };
+  },
+  getAgent(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "Agent");
+    const found = state.agents.get(refKey(ref.namespace, ref.name));
+    if (!found) throw notFound(`Agent ${ref.namespace}/${ref.name}`);
+    return { agent: agentMessage(found) };
+  },
+  updateAgent(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "Agent");
+    const previous = state.agents.get(refKey(ref.namespace, ref.name));
+    if (!previous) throw notFound(`Agent ${ref.namespace}/${ref.name}`);
+    const next = valueOf(request.resource, "Agent");
+    const spec = next.spec ?? {};
+    const template = (spec.template ?? {}) as Json;
+    if (!spec.template || Number(template.inline !== undefined) + Number(template.ref !== undefined) !== 1 || !(spec.harnessRef as Json | undefined)?.name) {
+      throw invalid("Choose exactly one inline or ref template source and a Harness reference");
+    }
+    const generation = (previous.metadata.generation ?? 1) + 1;
+    const revision = `rev-${stableHash(JSON.stringify(spec))}`;
+    const conditions = ((previous.status?.conditions as Json[] | undefined) ?? [])
+      .filter((c) => c.type !== "EgressPoliciesApplied")
+      .map((c): Json => ({ ...c, observedGeneration: generation }));
+    const wasReady = conditions.some((c) => c.type === "Ready" && c.status === "True");
+    const updated: K8sObject = {
+      apiVersion: KAGENT_API_VERSION,
+      kind: "Agent",
+      metadata: { ...previous.metadata, labels: next.metadata?.labels ?? previous.metadata.labels, generation, resourceVersion: nextResourceVersion() },
+      spec,
+      status: {
+        ...previous.status,
+        observedGeneration: generation,
+        desiredRevision: revision,
+        ...(wasReady ? { latestSuccessfulRevision: revision } : {}),
+        conditions: [...conditions, ...egressCondition(spec, ref.namespace, generation)],
+      },
+    };
+    state.agents.set(refKey(ref.namespace, ref.name), json(updated) as unknown as K8sObject);
+    return { agent: agentMessage(updated) };
+  },
+};
+
+function templateMessage(t: K8sObject) {
+  const model = (t.spec.modelConfig ?? {}) as { name?: string; namespace?: string };
+  return {
+    ref: { namespace: t.metadata.namespace, name: t.metadata.name },
+    resource: structured("AgentTemplate", t),
+    modelConfigRef: model.name ? { namespace: model.namespace || t.metadata.namespace, name: model.name } : undefined,
+    description: String(t.spec.description ?? ""),
+  };
+}
+
+export const agentTemplateService: Partial<ServiceImpl<typeof AgentTemplateService>> = {
+  listAgentTemplates(request, context) {
+    caller(context);
+    const rows = [...state.templates.values()]
+      .filter((t) => !request.namespace || t.metadata.namespace === request.namespace)
+      .sort((x, y) => x.metadata.name.localeCompare(y.metadata.name));
+    return { agentTemplates: rows.map(templateMessage), page: {} };
+  },
+  getAgentTemplate(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "AgentTemplate");
+    const found = state.templates.get(refKey(ref.namespace, ref.name));
+    if (!found) throw notFound(`AgentTemplate ${ref.namespace}/${ref.name}`);
+    return { agentTemplate: templateMessage(found) };
+  },
+  updateAgentTemplate(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "AgentTemplate");
+    const previous = state.templates.get(refKey(ref.namespace, ref.name));
+    if (!previous) throw notFound(`AgentTemplate ${ref.namespace}/${ref.name}`);
+    const next = valueOf(request.resource, "AgentTemplate");
+    const updated: K8sObject = {
+      apiVersion: KAGENT_API_VERSION,
+      kind: "AgentTemplate",
+      metadata: {
+        ...previous.metadata,
+        labels: next.metadata?.labels ?? previous.metadata.labels,
+        generation: (previous.metadata.generation ?? 1) + 1,
+        resourceVersion: nextResourceVersion(),
+      },
+      spec: next.spec ?? {},
+    };
+    state.templates.set(refKey(ref.namespace, ref.name), json(updated) as unknown as K8sObject);
+    return { agentTemplate: templateMessage(updated) };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Sessions
+// ---------------------------------------------------------------------------
+
+function sessionMessage(row: SessionRow, user: string) {
+  return {
+    id: row.id,
+    contextId: row.id,
+    creator: reportedCreator(row.creator, user),
+    agent: { ref: { namespace: row.agent.namespace, name: row.agent.name }, uid: row.agentUid },
+    preparedRevision: row.preparedRevision,
+    a2aAuthority: row.a2aAuthority,
+    state: RuntimeState.READY,
+    operation: RuntimeOperation.NONE,
+    name: row.name,
+    createdAt: ts(row.createdAt),
+    updatedAt: ts(row.updatedAt),
+  };
+}
+
+function ownedSession(id: string, user: string): SessionRow {
+  if (!isUuid(id)) throw invalid("session_id must be a UUID");
+  const row = state.sessions.get(id);
+  if (!row || !visibleTo(row.creator, user)) throw notFound("Session");
+  return row;
+}
+
+const NAME_RULE = /^(?:$|[^\p{Z}\p{Cc}](?:[^\p{Cc}]*[^\p{Z}\p{Cc}])?)$/u;
+function requireName(name: string): string {
+  if (name.length > 200 || !NAME_RULE.test(name)) throw invalid("name must be at most 200 characters without surrounding whitespace");
+  return name;
+}
+
+export const sessionService: Partial<ServiceImpl<typeof SessionService>> = {
+  createSession(request, context) {
+    const user = caller(context).user;
+    const ref = requireRef(request.agent, "Agent");
+    if (!request.requestId || request.requestId.length > 128) throw invalid("request_id must be 1-128 characters");
+    const name = requireName(request.name);
+    const prior = state.sessionRequests.get(`${user}\u0000${request.requestId}`);
+    if (prior && state.sessions.has(prior)) return { session: sessionMessage(state.sessions.get(prior)!, user) };
+    const agent = state.agents.get(refKey(ref.namespace, ref.name));
+    if (!agent) throw notFound(`Agent ${ref.namespace}/${ref.name}`);
+    if (!(agent.status as Json | undefined)?.latestSuccessfulRevision) {
+      throw new ConnectError(`no ready prepared revision for ${ref.name}`, Code.FailedPrecondition);
+    }
+    const row = createSessionRow(agent, user, name);
+    state.sessionRequests.set(`${user}\u0000${request.requestId}`, row.id);
+    return { session: sessionMessage(row, user) };
+  },
+  getSession(request, context) {
+    const user = caller(context).user;
+    return { session: sessionMessage(ownedSession(request.sessionId, user), user) };
+  },
+  listSessions(request, context) {
+    const user = caller(context).user;
+    const agent = request.agent ? requireRef(request.agent, "Agent") : undefined;
+    const rows = [...state.sessions.values()]
+      .filter((row) => request.allCreators || visibleTo(row.creator, user))
+      .filter((row) => !agent || (row.agent.namespace === agent.namespace && row.agent.name === agent.name))
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    const result = page(rows, (row) => row.id, request.page, 50);
+    return { sessions: result.rows.map((row) => sessionMessage(row, user)), page: { nextPageToken: result.nextPageToken } };
+  },
+  updateSessionName(request, context) {
+    const user = caller(context).user;
+    const row = ownedSession(request.sessionId, user);
+    row.name = requireName(request.name);
+    row.updatedAt = Date.now();
+    return { session: sessionMessage(row, user) };
+  },
+  deleteSession(request, context) {
+    const user = caller(context).user;
+    const row = ownedSession(request.sessionId, user);
+    state.sessions.delete(row.id);
+    for (const [id, rec] of state.tasks) if (rec.sessionId === row.id) state.tasks.delete(id);
+    return { session: { ...sessionMessage(row, user), state: RuntimeState.DELETED, operation: RuntimeOperation.NONE } };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Scheduled runs
+// ---------------------------------------------------------------------------
+
+function scheduleOut(row: ScheduledRun, user: string): ScheduledRun {
+  const copy = pbClone(ScheduledRunSchema, row);
+  copy.creator = reportedCreator(row.creator, user);
+  return copy;
+}
+
+function executionOut(row: ScheduledRunExecution, user: string): ScheduledRunExecution {
+  const copy = pbClone(ScheduledRunExecutionSchema, row);
+  copy.creator = reportedCreator(row.creator, user);
+  return copy;
+}
+
+function ownedSchedule(id: string, user: string): ScheduledRun {
+  if (!isUuid(id)) throw invalid("scheduled_run_id must be a UUID");
+  const row = state.schedules.get(id);
+  if (!row || !visibleTo(row.creator, user)) throw notFound("Scheduled run");
+  return row;
+}
+
+function normalizeConfig(config: ScheduledRunConfig | undefined): ScheduledRunConfig {
+  if (!config) throw invalid("Invalid schedule inputs");
+  if (!config.name || config.name.length > 256) throw invalid("Invalid schedule inputs: name");
+  if (!/\S/.test(config.prompt)) throw invalid("Invalid schedule inputs: prompt");
+  const timeZone = config.timeZone || "UTC";
+  if (!nextCronTime(config.schedule, timeZone)) throw invalid("Invalid schedule inputs: schedule");
+  return { ...config, timeZone };
+}
+
+const nextFor = (config: ScheduledRunConfig) => {
+  if (config.paused) return undefined;
+  const next = nextCronTime(config.schedule, config.timeZone || "UTC");
+  return next ? ts(next) : undefined;
+};
+
+export const scheduledRunService: Partial<ServiceImpl<typeof ScheduledRunService>> = {
+  createScheduledRun(request, context) {
+    const user = caller(context).user;
+    const ref = requireRef(request.agent, "Agent");
+    if (!request.requestId) throw invalid("request_id is required");
+    const key = `${user}\u0000${request.requestId}`;
+    const prior = state.scheduleRequests.get(key);
+    if (prior) return { scheduledRun: scheduleOut(state.schedules.get(prior)!, user) };
+    if (!state.agents.has(refKey(ref.namespace, ref.name))) throw new ConnectError("Agent does not exist", Code.FailedPrecondition);
+    const config = normalizeConfig(request.config);
+    const now = Date.now();
+    const row = create(ScheduledRunSchema, {
+      id: uuidv7(now), creator: user, agent: ref, config, etag: crypto.randomUUID(),
+      nextExecutionTime: nextFor(config), createdAt: ts(now), updatedAt: ts(now),
+    });
+    state.schedules.set(row.id, row);
+    state.scheduleRequests.set(key, row.id);
+    return { scheduledRun: scheduleOut(row, user) };
+  },
+  getScheduledRun(request, context) {
+    const user = caller(context).user;
+    return { scheduledRun: scheduleOut(ownedSchedule(request.scheduledRunId, user), user) };
+  },
+  listScheduledRuns(request, context) {
+    const user = caller(context).user;
+    const rows = [...state.schedules.values()]
+      .filter((row) => visibleTo(row.creator, user) && !row.deletedAt)
+      .sort((a, b) => (a.id < b.id ? -1 : 1));
+    const result = page(rows, (row) => row.id, request.page, 50);
+    return { scheduledRuns: result.rows.map((row) => scheduleOut(row, user)), page: { nextPageToken: result.nextPageToken } };
+  },
+  updateScheduledRun(request, context) {
+    const user = caller(context).user;
+    const row = ownedSchedule(request.scheduledRunId, user);
+    const config = normalizeConfig(request.config);
+    if (row.deletedAt) throw new ConnectError(`ScheduledRun ${row.id} was deleted`, Code.FailedPrecondition);
+    if (row.etag !== request.etag) throw new ConnectError(`ScheduledRun ${row.id} changed; reload before updating`, Code.Aborted);
+    const previous = row.config!;
+    row.config = config;
+    row.etag = crypto.randomUUID();
+    row.updatedAt = ts(Date.now());
+    if (config.schedule !== previous.schedule || config.timeZone !== previous.timeZone || config.paused !== previous.paused) {
+      row.nextExecutionTime = nextFor(config);
+    }
+    return { scheduledRun: scheduleOut(row, user) };
+  },
+  deleteScheduledRun(request, context) {
+    const user = caller(context).user;
+    const row = ownedSchedule(request.scheduledRunId, user);
+    if (!row.deletedAt) {
+      row.deletedAt = ts(Date.now());
+      row.updatedAt = row.deletedAt;
+      row.etag = crypto.randomUUID();
+      row.nextExecutionTime = undefined;
+    }
+    return { scheduledRun: scheduleOut(row, user) };
+  },
+  triggerScheduledRun(request, context) {
+    const user = caller(context).user;
+    const row = ownedSchedule(request.scheduledRunId, user);
+    if (!request.requestId) throw invalid("request_id is required");
+    const key = `${row.id}\u0000${request.requestId}`;
+    const prior = state.triggerRequests.get(key);
+    if (prior) return { execution: executionOut(state.executions.get(prior)!, user) };
+    if (row.deletedAt) throw new ConnectError(`ScheduledRun ${row.id} was deleted`, Code.FailedPrecondition);
+
+    const agent = state.agents.get(refKey(row.agent!.namespace, row.agent!.name));
+    const now = Date.now();
+    const execution = create(ScheduledRunExecutionSchema, {
+      id: uuidv7(now), scheduledRunId: row.id, creator: row.creator === SEEDED ? user : row.creator,
+      trigger: { case: "manualRequestId", value: request.requestId },
+      prompt: row.config!.prompt, createdAt: ts(now),
+      deadline: ts(now + Number(row.config!.executionTimeout?.seconds ?? 900n) * 1000),
+      state: ScheduledRunExecutionState.PENDING,
+    });
+    if (!agent || !(agent.status as Json | undefined)?.latestSuccessfulRevision) {
+      execution.state = ScheduledRunExecutionState.FAILED;
+      execution.failureReason = agent ? `no ready prepared revision for ${agent.metadata.name}` : "Agent does not exist";
+      execution.completedAt = ts(now);
+    } else {
+      // Like the controller: the run is answered PENDING with no session; the dispatcher picks it up a
+      // moment later (RUNNING, with its session), and the agent finishes after a while.
+      setTimeout(() => {
+        const live = state.executions.get(execution.id);
+        if (!live || live.state !== ScheduledRunExecutionState.PENDING) return;
+        const session = createSessionRow(agent, live.creator, row.config!.name.slice(0, 200));
+        live.sessionId = session.id;
+        live.taskId = seedConversation(session, row.config!.prompt, Date.now(), 400);
+        live.state = ScheduledRunExecutionState.RUNNING;
+      }, 300);
+      setTimeout(() => {
+        const live = state.executions.get(execution.id);
+        if (!live || live.state !== ScheduledRunExecutionState.RUNNING) return;
+        live.state = ScheduledRunExecutionState.SUCCEEDED;
+        live.completedAt = ts(Date.now());
+      }, 1500);
+    }
+    state.executions.set(execution.id, execution);
+    state.triggerRequests.set(key, execution.id);
+    return { execution: executionOut(execution, user) };
+  },
+  getScheduledRunExecution(request, context) {
+    const user = caller(context).user;
+    if (!isUuid(request.executionId)) throw invalid("execution_id must be a UUID");
+    const row = state.executions.get(request.executionId);
+    if (!row || !visibleTo(row.creator, user)) throw notFound("Scheduled run");
+    return { execution: executionOut(row, user) };
+  },
+  listScheduledRunExecutions(request, context) {
+    const user = caller(context).user;
+    const schedule = ownedSchedule(request.scheduledRunId, user);
+    // Newest first, as the executions page reads them.
+    const rows = [...state.executions.values()]
+      .filter((row) => row.scheduledRunId === schedule.id && visibleTo(row.creator, user))
+      .sort((a, b) => (a.id < b.id ? 1 : -1));
+    const limit = request.page?.limit || 50;
+    const after = request.page?.pageToken ? Buffer.from(request.page.pageToken, "base64url").toString("utf8") : "";
+    const from = after ? rows.findIndex((row) => row.id < after) : 0;
+    const start = from === -1 ? rows.length : from;
+    const slice = rows.slice(start, start + limit);
+    const more = start + limit < rows.length;
+    return {
+      executions: slice.map((row) => executionOut(row, user)),
+      page: { nextPageToken: more ? Buffer.from(slice[slice.length - 1].id).toString("base64url") : "" },
+    };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Tools
+// ---------------------------------------------------------------------------
+
+export const toolService: Partial<ServiceImpl<typeof ToolService>> = {
+  listTools(_request, context) {
+    caller(context);
+    const tools = [...state.toolServers.values()].flatMap((server) =>
+      server.discoveredTools.map((tool) => ({
+        resource: structured("Tool", {
+          id: tool.name, server_name: server.ref, group_kind: server.groupKind,
+          created_at: "2026-10-01T09:00:00Z", updated_at: "2026-10-01T09:00:00Z", description: tool.description,
+        }, "kagent.api/v1"),
+      })),
+    );
+    return { tools };
+  },
+  listToolServers(_request, context) {
+    caller(context);
+    return {
+      toolServers: [...state.toolServers.values()]
+        .sort((a, b) => a.ref.localeCompare(b.ref))
+        .map((s) => ({ ref: s.ref, groupKind: s.groupKind, discoveredTools: s.discoveredTools })),
+    };
+  },
+  createToolServer(request, context) {
+    caller(context);
+    if (request.type !== "RemoteMCPServer") throw invalid("Invalid tool server type");
+    if (!request.ref?.name) throw invalid("ToolServer name is required");
+    const namespace = request.ref.namespace || "kagent";
+    const name = request.ref.name;
+    const value = valueOf(request.resource, "ToolServer");
+    if (value.metadata?.name && value.metadata.name !== name) throw invalid("ToolServer reference does not match resource metadata");
+    if (state.toolServers.has(refKey(namespace, name))) throw new ConnectError(`remotemcpservers.kagent.dev "${name}" already exists`, Code.AlreadyExists);
+    const spec = (value.spec ?? {}) as Json;
+    if (typeof spec.url !== "string" || !spec.url) throw invalid("Invalid ToolServer resource: spec.url is required");
+    const prefix = name.replace(/[^a-z0-9]+/g, "_");
+    const row = remoteMcpServer(namespace, name, spec.url, String(spec.description ?? ""), [
+      { name: `${prefix}_search`, description: `Search ${name}.` },
+      { name: `${prefix}_fetch`, description: `Fetch a document from ${name}.` },
+    ]);
+    row.resource.spec = { ...spec };
+    row.resource.metadata = { ...row.resource.metadata, ...(value.metadata ?? {}), name, namespace, creationTimestamp: new Date().toISOString(), resourceVersion: nextResourceVersion() };
+    state.toolServers.set(row.ref, row);
+    // The RPC answers with the created resource, before the controller has reconciled it.
+    const { status: _status, ...created } = row.resource;
+    void _status;
+    return { resource: structured("RemoteMCPServer", created) };
+  },
+  deleteToolServer(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "ToolServer");
+    if (!state.toolServers.delete(refKey(ref.namespace, ref.name))) throw notFound(`ToolServer ${ref.namespace}/${ref.name}`);
+    return {};
+  },
+  listToolServerTypes(_request, context) {
+    caller(context);
+    return { types: ["RemoteMCPServer"] };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Egress policies
+// ---------------------------------------------------------------------------
+
+const egressMessage = (p: K8sObject) => ({
+  ref: { namespace: p.metadata.namespace, name: p.metadata.name },
+  resource: structured("EgressPolicy", p),
+});
+
+function admitEgress(ref: { namespace: string; name: string }, value: K8sObject): Json {
+  const destinations = ((value.spec ?? {}) as Json).destinations;
+  if (!Array.isArray(destinations) || destinations.length === 0) {
+    throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations: Required value`);
+  }
+  for (const [i, d] of (destinations as Json[]).entries()) {
+    if (typeof d.origin !== "string" || !/^https?:\/\//.test(d.origin)) {
+      throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].origin: must be an http(s) origin`);
+    }
+    for (const [j, r] of ((d.rules as Json[] | undefined) ?? []).entries()) {
+      const sources = Number(r.secretKeyRef !== undefined) + Number(r.actorJwt !== undefined);
+      if (typeof r.header !== "string" || !r.header || sources !== 1) {
+        throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].rules[${j}]: exactly one of secretKeyRef or actorJwt, and a header, are required`);
+      }
+    }
+  }
+  return { destinations };
+}
+
+export const egressPolicyService: Partial<ServiceImpl<typeof EgressPolicyService>> = {
+  listEgressPolicies(request, context) {
+    caller(context);
+    const rows = [...state.egressPolicies.values()]
+      .filter((p) => !request.namespace || p.metadata.namespace === request.namespace)
+      .sort((a, b) => refKey(a.metadata.namespace, a.metadata.name).localeCompare(refKey(b.metadata.namespace, b.metadata.name)));
+    return { egressPolicies: rows.map(egressMessage) };
+  },
+  getEgressPolicy(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "EgressPolicy");
+    const found = state.egressPolicies.get(refKey(ref.namespace, ref.name));
+    if (!found) throw notFound(`EgressPolicy ${ref.namespace}/${ref.name}`);
+    return { egressPolicy: egressMessage(found) };
+  },
+  createEgressPolicy(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "EgressPolicy");
+    if (state.egressPolicies.has(refKey(ref.namespace, ref.name))) throw new ConnectError(`EgressPolicy ${ref.namespace}/${ref.name} already exists`, Code.AlreadyExists);
+    const value = valueOf(request.resource, "EgressPolicy");
+    const policy: K8sObject = {
+      apiVersion: KAGENT_API_VERSION, kind: "EgressPolicy",
+      metadata: { labels: value.metadata?.labels, name: ref.name, namespace: ref.namespace, generation: 1, resourceVersion: nextResourceVersion(), creationTimestamp: new Date().toISOString() },
+      spec: admitEgress(ref, value),
+    };
+    const stored = json(policy) as unknown as K8sObject;
+    state.egressPolicies.set(refKey(ref.namespace, ref.name), stored);
+    return { egressPolicy: egressMessage(stored) };
+  },
+  updateEgressPolicy(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "EgressPolicy");
+    const previous = state.egressPolicies.get(refKey(ref.namespace, ref.name));
+    if (!previous) throw notFound(`EgressPolicy ${ref.namespace}/${ref.name}`);
+    const value = valueOf(request.resource, "EgressPolicy");
+    const sent = value.metadata?.resourceVersion;
+    if (sent && sent !== previous.metadata.resourceVersion) throw new ConnectError("EgressPolicy was modified; reload and retry", Code.Aborted);
+    const updated: K8sObject = {
+      ...previous,
+      metadata: { ...previous.metadata, labels: value.metadata?.labels, generation: (previous.metadata.generation ?? 1) + 1, resourceVersion: nextResourceVersion() },
+      spec: admitEgress(ref, value),
+    };
+    const stored = json(updated) as unknown as K8sObject;
+    state.egressPolicies.set(refKey(ref.namespace, ref.name), stored);
+    return { egressPolicy: egressMessage(stored) };
+  },
+  deleteEgressPolicy(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "EgressPolicy");
+    if (!state.egressPolicies.delete(refKey(ref.namespace, ref.name))) throw notFound(`EgressPolicy ${ref.namespace}/${ref.name}`);
+    return {};
+  },
+};

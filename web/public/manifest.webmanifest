@@ -1,0 +1,32 @@
+{
+  "id": "/ui/",
+  "name": "kagent",
+  "short_name": "kagent",
+  "description": "Chat with your kagent agents and run their schedules from your phone.",
+  "start_url": "/ui/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f5f9",
+  "theme_color": "#6d28d9",
+  "icons": [
+    {
+      "src": "/ui/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/ui/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/ui/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

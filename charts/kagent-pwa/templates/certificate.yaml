@@ -1,0 +1,25 @@
+{{- /*
+One explicit Certificate whenever cert-manager is on and the host is exposed
+by an Ingress, a Gateway, or both. The Ingress tls block and the Gateway
+listener both use its Secret. There are deliberately no ingress-shim
+annotations, which would create a second Certificate for the same Secret.
+*/ -}}
+{{- if include "kagent-pwa.certificateEnabled" . }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "kagent-pwa.fullname" . }}
+  labels:
+    {{- include "kagent-pwa.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "kagent-pwa.tlsSecretName" . }}
+  dnsNames:
+    - {{ .Values.host | quote }}
+  # Explicit, since cert-manager v1.18 changed the default (and warns about it).
+  privateKey:
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ .Values.certManager.issuerRef.name }}
+    kind: {{ .Values.certManager.issuerRef.kind }}
+    group: {{ .Values.certManager.issuerRef.group }}
+{{- end }}

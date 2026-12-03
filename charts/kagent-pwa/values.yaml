@@ -1,0 +1,303 @@
+# Default values for kagent-pwa.
+#
+# kagent-pwa is one Go binary: the phone-first UI at /ui/, sign-in, and a
+# gRPC-Web proxy to the kagent controller. The chart renders its config.yaml
+# into a ConfigMap (KAGENT_PWA_CONFIG) and its credentials into a Secret that
+# is mounted as files at /etc/kagent-pwa/secret/.
+#
+# Sign-in must be configured: enable local (username/password) and/or oauth
+# below, or the render fails (the app refuses to start without sign-in).
+
+# One replica by default. Two or more need a shared OAuth store
+# (oauth.store: postgres) when OAuth is on; local sign-in works across
+# replicas as long as they share local.sessionKey. A PodDisruptionBudget is
+# rendered only when more than one replica runs.
+replicaCount: 1
+
+image:
+  # Built and pushed by ../../deploy-assets-oci.sh (linux/amd64 + linux/arm64).
+  repository: myoci.example.com/library/kagent-pwa
+  # Defaults to the chart appVersion when empty.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Hostname the app is served on. Used by the Ingress, the HTTPRoutes, the
+# cert-manager Certificate, the DNSEndpoint and the default OAuth issuer
+# (https://<host>). Required when ingress, gateway or oauth is enabled.
+host: kagent-pwa.example.com
+
+# --- App configuration (rendered into config.yaml) ---------------------------
+
+# The one namespace the app works in: agents, tools, egress policies and the
+# Secrets of typed-in egress credentials. Defaults to the release namespace.
+# The Role below is created in this namespace.
+namespace: ""
+
+controller:
+  url: http://kagent-controller.kagent:8083
+  identity:
+    # The controller's server.auth.mode: trusted-proxy or insecure.
+    mode: trusted-proxy
+    # The controller's server.auth.userIdClaim ("" = the app's default, sub).
+    userIdClaim: ""
+    # iss asserted for local users ("" = kagent-pwa).
+    localIssuer: ""
+    # Optional aud claim on the asserted JWT.
+    audience: ""
+
+# Username/password sign-in. Users are `name:<bcrypt>` lines made with
+#   printf '%s\n' 'a long password' | kagent-pwa hash-password | sed 's/^/alice:/'
+# The session key signs local sessions; every replica must share it, so it is
+# required whenever local sign-in is on (here or in existingSecret). Make one
+# with: openssl rand -base64 48
+local:
+  enabled: false
+  sessionTTL: 168h
+  # Secret values (chart-managed Secret keys `users` and `session-key`).
+  # Ignored when existingSecret is set.
+  users: ""
+  sessionKey: ""
+
+# OAuth sign-in (GitHub or OIDC) through generic-go-mcp. The OAuth apps'
+# callback is <issuer>/callback.
+oauth:
+  enabled: false
+  # Defaults to https://<host>.
+  issuer: ""
+  # Identity providers. Each entry is passed to the app as-is (name, type,
+  # displayName, issuerURL, baseURL, apiURL, scopes, claims, ...), except:
+  #   clientId / clientSecret  go into the Secret as <name>-client-id and
+  #                            <name>-client-secret and reach the app as
+  #                            clientIdFile / clientSecretFile;
+  #   publicClient: true       an OIDC public client: no client secret file.
+  # With existingSecret, leave clientId/clientSecret out and put the keys there.
+  providers: []
+  #  - name: github
+  #    type: github
+  #    clientId: Ov23li...
+  #    clientSecret: ...
+  #  - name: corp
+  #    type: oidc
+  #    displayName: Corp SSO
+  #    issuerURL: https://sso.example.com/realms/corp
+  #    clientId: kagent-pwa
+  #    clientSecret: ...
+  # Who is admitted: generic-go-mcp's auth.access, rendered verbatim. A GitHub
+  # provider needs a real allowlist (users, orgs or teams); `anyone` is refused.
+  access: {}
+  #  rules:
+  #    - { provider: github, users: [my-login] }
+  #    - { provider: github, orgs: [my-org] }
+  #    - { provider: corp, emailDomains: [example.com] }
+
+  # Where OAuth state lives (clients, sign-ins, users, tokens): bolt or postgres.
+  #   bolt      a BoltDB file one process opens: one replica only. On an
+  #             emptyDir by default (everyone signs in again after a restart),
+  #             or on a PVC with persistence.enabled.
+  #   postgres  shared by every replica; see postgres below.
+  store: bolt
+  bolt:
+    dbPath: /var/lib/kagent-pwa/oauth.db
+  postgres:
+    # The schema, and the role every runtime connection switches to (SET ROLE),
+    # as made by deploy/postgres/setup.sql (e.g. kagent_pwa_readwrite). Empty
+    # role: the login's own.
+    schema: kagent_pwa
+    role: ""
+    # Migrations run as this role over ownerDsn. Leave both empty and the
+    # runtime connection migrates (simple setups).
+    ownerRole: ""
+    # Secret values (keys `postgres-dsn` and `postgres-owner-dsn`), e.g.
+    #   postgresql://USER:PW@db-rw.kagent:5432/kagent?sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
+    # Ignored when existingSecret is set. There, postgres-dsn is required and
+    # postgres-owner-dsn is used when ownerRole is set.
+    dsn: ""
+    ownerDsn: ""
+    # Mount only the CA certificate of a Secret (e.g. CNPG's db-server-tls,
+    # which also holds the server's private key) for sslrootcert.
+    ca:
+      secretName: ""
+      key: ca.crt
+      mountPath: /run/postgres-ca
+
+# Use a pre-existing Secret for every credential instead of the chart-managed
+# one (takes precedence; the values above marked "Secret values" are then
+# ignored). Its keys, each needed only when its feature is on:
+#   session-key, users                        local sign-in
+#   <provider>-client-id, <provider>-client-secret   each OAuth provider
+#   postgres-dsn, postgres-owner-dsn           oauth.store postgres
+# The chart cannot checksum it: after changing it, run
+#   kubectl rollout restart deployment/<fullname>
+existingSecret: ""
+
+# Extra environment variables (name/value or valueFrom entries).
+env: []
+
+# --- Persistence (bolt OAuth store only) -------------------------------------
+# Keeps the BoltDB file across restarts. One replica only; the Deployment then
+# uses the Recreate strategy so two pods never open the file.
+persistence:
+  enabled: false
+  # Mount an existing PVC instead of creating one.
+  existingClaim: ""
+  size: 1Gi
+  # "" uses the cluster's default StorageClass.
+  storageClassName: ""
+  accessMode: ReadWriteOnce
+  # e.g. helm.sh/resource-policy: keep
+  annotations: {}
+
+# --- Kubernetes API access ---------------------------------------------------
+serviceAccount:
+  create: true
+  # Defaults to the fullname when create is true, "default" otherwise.
+  name: ""
+  annotations: {}
+
+# A Role and RoleBinding in `namespace` so the app can write the Secrets of
+# typed-in egress credentials (secrets get/create/update, egresspolicies get).
+# Off: the config gets kube.disabled and the UI hides "Enter value".
+rbac:
+  create: true
+
+# --- Service -----------------------------------------------------------------
+service:
+  # ClusterIP, NodePort or LoadBalancer.
+  type: ClusterIP
+  port: 80
+  # Fixed node port (e.g. 30080). Only rendered for NodePort / LoadBalancer.
+  nodePort: ""
+  # Prometheus metrics (:9090/metrics) as the named port `metrics`.
+  metricsPort: 9090
+  annotations: {}
+
+# --- Exposure: Ingress and/or Gateway API ------------------------------------
+ingress:
+  enabled: false
+  className: nginx
+  # Chats stream for minutes: keep the connection open and unbuffered.
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "1800"
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  # Add a spec.tls block even without certManager (for a Secret you manage
+  # yourself, named certManager.secretName or <fullname>-tls). With
+  # certManager.enabled the tls block is always added.
+  tls: false
+
+gateway:
+  # Creates an HTTPRoute attached to an existing Gateway.
+  enabled: false
+  parentRefs:
+    - name: nginx
+      namespace: envoy-gateway
+      # The HTTPS listener. Required when httpRedirect is enabled, otherwise
+      # both routes would attach to every listener.
+      sectionName: https
+  # Annotations for the HTTPRoute(s).
+  annotations: {}
+  # The main route's rule timeouts. Chats stream for minutes, and Envoy's
+  # default route timeout is 15s.
+  timeouts:
+    request: 1800s
+  # A second HTTPRoute on the plain-HTTP listener that 301-redirects every
+  # request to https://. It reuses parentRefs above with sectionName replaced
+  # by httpRedirect.sectionName (and any `port` dropped).
+  httpRedirect:
+    enabled: false
+    sectionName: http
+  # With certManager.enabled, the chart creates a Certificate in the release
+  # namespace. Your Gateway's HTTPS listener must reference that Secret
+  # (certManager.secretName / <fullname>-tls). If the Gateway lives in another
+  # namespace, enable the ReferenceGrant so it may read the Secret.
+  referenceGrant:
+    enabled: false
+    # Namespaces whose Gateways may reference the TLS Secret. Defaults to the
+    # namespaces named in parentRefs above.
+    namespaces: []
+
+# --- TLS via cert-manager ----------------------------------------------------
+# With ingress or gateway enabled, the chart creates exactly one Certificate
+# for `host`. The Ingress (if any) references its Secret directly; no
+# ingress-shim annotations are used.
+certManager:
+  enabled: false
+  issuerRef:
+    name: letsencrypt-prod
+    kind: ClusterIssuer   # or Issuer
+    group: cert-manager.io
+  # TLS Secret name; defaults to <fullname>-tls.
+  secretName: ""
+
+# --- DNS via ExternalDNS -----------------------------------------------------
+# Creates an externaldns.k8s.io/v1alpha1 DNSEndpoint. That CRD is only present
+# when ExternalDNS runs with the crd source, so nothing renders unless enabled.
+dnsEndpoint:
+  enabled: false
+  labels: {}
+  annotations: {}      # e.g. to satisfy an external-dns --annotation-filter
+  # Rendered verbatim as the DNSEndpoint .spec, passed through `tpl` so values like {{ .Values.host }} work.
+  spec:
+    endpoints:
+      - dnsName: "{{ .Values.host }}"
+        recordType: CNAME
+        recordTTL: 3600
+        targets:
+          - myhost.example.com
+
+# --- Scaling & availability --------------------------------------------------
+# Autoscaling means more than one replica: OAuth then needs oauth.store postgres.
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCPUUtilizationPercentage: 80
+
+podDisruptionBudget:
+  # Rendered only when more than one replica runs (replicaCount > 1, or
+  # autoscaling with minReplicas > 1); a PDB on one replica blocks drains.
+  enabled: true
+  minAvailable: 1
+
+resources:
+  requests:
+    cpu: 20m
+    memory: 48Mi
+  limits:
+    memory: 256Mi
+
+# The image is distroless static:nonroot (uid/gid 65532). The root filesystem
+# is read-only; the writable mounts are a scratch emptyDir at /tmp and, for
+# the bolt OAuth store, the database directory. fsGroup makes a PVC writable.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+podAnnotations: {}
+podLabels: {}
+nodeSelector: {}
+tolerations: []
+# Example: spread replicas across nodes.
+# topologySpreadConstraints:
+#   - maxSkew: 1
+#     topologyKey: kubernetes.io/hostname
+#     whenUnsatisfiable: ScheduleAnyway
+#     labelSelector:
+#       matchLabels:
+#         app.kubernetes.io/name: kagent-pwa
+topologySpreadConstraints: []
+affinity: {}

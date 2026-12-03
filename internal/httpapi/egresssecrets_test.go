@@ -1,0 +1,118 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/spirilis/kagent-pwa/internal/authn"
+	"github.com/spirilis/kagent-pwa/internal/kube"
+	"github.com/spirilis/kagent-pwa/internal/manualsecret"
+	"github.com/spirilis/kagent-pwa/internal/upstream"
+)
+
+// kubeFake is just enough of the API server: one EgressPolicy and a Secret store.
+type kubeFake struct {
+	mu      sync.Mutex
+	secrets map[string]json.RawMessage
+}
+
+func (k *kubeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	const secrets = "/api/v1/namespaces/kagent/secrets"
+	switch {
+	case r.URL.Path == "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/github-api":
+		_, _ = io.WriteString(w, `{"metadata":{"name":"github-api","uid":"uid-9"}}`)
+	case r.Method == http.MethodPost && r.URL.Path == secrets:
+		b, _ := io.ReadAll(r.Body)
+		var s kube.Secret
+		_ = json.Unmarshal(b, &s)
+		s.Metadata.ResourceVersion = "1"
+		k.secrets[s.Metadata.Name], _ = json.Marshal(s)
+		w.WriteHeader(201)
+		_, _ = io.WriteString(w, "{}")
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, secrets+"/"):
+		if b, ok := k.secrets[strings.TrimPrefix(r.URL.Path, secrets+"/")]; ok {
+			_, _ = w.Write(b)
+			return
+		}
+		w.WriteHeader(404)
+		_, _ = io.WriteString(w, `{"code":404,"reason":"NotFound"}`)
+	default:
+		w.WriteHeader(404)
+	}
+}
+
+func secretsServer(t *testing.T, withKube bool) (http.Handler, *kubeFake, string) {
+	t.Helper()
+	hash, _ := authn.HashPassword(pw)
+	auth, err := authn.New(authn.Options{LocalUsers: map[string][]byte{"alice": []byte(hash)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as, _ := upstream.New("trusted-proxy", "sub")
+	kf := &kubeFake{secrets: map[string]json.RawMessage{}}
+	s := &Server{Version: "test", Auth: auth, Proxy: http.NotFoundHandler(), Asserter: as, Namespace: "kagent", Logger: slog.New(slog.DiscardHandler)}
+	if withKube {
+		ks := httptest.NewServer(kf)
+		t.Cleanup(ks.Close)
+		kc, err := kube.New(kube.Options{URL: ks.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Secrets = &manualsecret.Store{API: kc, Namespace: "kagent"}
+	}
+	h := s.Handler()
+	tok, _ := login(t, h, "alice", pw)
+	return h, kf, tok
+}
+
+func TestEgressSecretWriteAndRead(t *testing.T) {
+	h, kf, tok := secretsServer(t, true)
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", "", nil, `{}`); rec.Code != 401 {
+		t.Fatalf("anonymous PUT = %d", rec.Code)
+	}
+	body := `{"keys":["api.github.com.authorization"],"values":{"api.github.com.authorization":"ghp_TOPSECRET"}}`
+	rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, body)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "TOPSECRET") {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	stored := string(kf.secrets["github-api-userui-manual"])
+	if !strings.Contains(stored, `"uid":"uid-9"`) || !strings.Contains(stored, "kagent-pwa") {
+		t.Errorf("stored secret %s", stored)
+	}
+	rec = do(h, "GET", "/api/v1/egress-secrets/github-api", tok, nil, "")
+	var st manualsecret.State
+	_ = json.Unmarshal(rec.Body.Bytes(), &st)
+	if rec.Code != 200 || !st.Exists || len(st.Keys) != 1 || strings.Contains(rec.Body.String(), "TOPSECRET") || strings.Contains(rec.Body.String(), "Z2hw") {
+		t.Errorf("GET = %d %s", rec.Code, rec.Body)
+	}
+	for body, want := range map[string]int{
+		`{"keys":["a"],"values":{"a":"x\r\nInjected: 1"}}`: 400,
+		`{"keys":["a"],"extra":1}`:                         400,
+	} {
+		if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, body); rec.Code != want {
+			t.Errorf("PUT %s = %d, want %d", body, rec.Code, want)
+		}
+	}
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/no-such-policy", tok, nil, `{"keys":["a"],"values":{"a":"1"}}`); rec.Code != 404 {
+		t.Errorf("unknown policy = %d", rec.Code)
+	}
+}
+
+func TestEgressSecretsOffWithoutKube(t *testing.T) {
+	h, _, tok := secretsServer(t, false)
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, `{"keys":[]}`); rec.Code != 501 {
+		t.Errorf("PUT without kube = %d", rec.Code)
+	}
+	rec := do(h, "GET", "/api/v1/info", "", nil, "")
+	if !strings.Contains(rec.Body.String(), `"manualSecrets":false`) || !strings.Contains(rec.Body.String(), `"namespace":"kagent"`) {
+		t.Errorf("info = %s", rec.Body)
+	}
+}

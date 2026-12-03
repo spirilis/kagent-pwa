@@ -1,0 +1,61 @@
+// Who you are: your auth.kagent.dev/User first (the subject future RBAC rules will name), then how the
+// controller knows you, sign-out, the theme, then the server facts.
+import { useQuery } from '@tanstack/react-query'
+import { api, type Info } from '../api'
+import { TopBar, useControllerVersion } from '../components/Layout'
+import { ThemeSwitch } from '../components/ThemeSwitch'
+
+export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void }) {
+  const me = useQuery({ queryKey: ['whoami'], queryFn: api.whoami })
+  const version = useControllerVersion()
+  const u = me.data?.user
+  const c = me.data?.controller
+  return (
+    <>
+      <TopBar />
+      <section className="hero">
+        <h1 className="title">{u?.displayName || u?.username || u?.name || '…'}</h1>
+        {u?.email && <p className="lede">{u.email}</p>}
+      </section>
+      {u && (
+        <section className="section">
+          <p className="eyebrow">Your user</p>
+          <pre className="yaml" aria-label="auth.kagent.dev User">{[
+            `apiGroup: ${u.apiGroup}`,
+            `kind: ${u.kind}`,
+            `name: ${u.name}`,
+            'groups:',
+            ...u.groups.map((g) => `- ${g}`),
+          ].join('\n')}</pre>
+          <p className="hint">Today everyone who signs in may use the whole cluster. This is the subject that
+            Kubernetes RBAC rules will name when access is narrowed.</p>
+        </section>
+      )}
+      {c && (
+        <section className="section">
+          <p className="eyebrow">How kagent knows you</p>
+          <dl className="kv">
+            <dt>user id</dt><dd className="mono">{c.userId}</dd>
+            <dt>asserted as</dt><dd>{c.mode === 'insecure' ? 'x-user-id header'
+              : c.userIdFrom === c.userIdClaim ? `JWT claim ${c.userIdClaim}`
+                : `JWT claim ${c.userIdFrom} (you have no ${c.userIdClaim} claim)`}</dd>
+            <dt>issuer</dt><dd className="mono">{u?.issuer}</dd>
+          </dl>
+        </section>
+      )}
+      <section className="section">
+        <button type="button" className="btn" onClick={onSignOut}>Sign out</button>
+      </section>
+      <section className="section">
+        <ThemeSwitch />
+      </section>
+      <section className="section facts">
+        <dl className="kv">
+          <dt>signed in with</dt><dd>{u?.provider}</dd>
+          <dt>kagent-pwa</dt><dd>{info.version}</dd>
+          <dt>kagent</dt><dd>{version.data?.kagentVersion ?? '…'}</dd>
+        </dl>
+      </section>
+    </>
+  )
+}

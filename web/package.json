@@ -1,0 +1,38 @@
+{
+  "name": "kagent-pwa-web",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "fake": "tsx e2e/fake-controller/main.ts",
+    "egress:check": "tsx e2e/egress-keys.check.ts",
+    "fake:selftest": "tsx e2e/fake-controller/selftest.ts",
+    "fake:typecheck": "tsc --noEmit -p e2e/fake-controller/tsconfig.json"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@connectrpc/connect": "2.3.0",
+    "@connectrpc/connect-web": "2.3.0",
+    "@tanstack/react-query": "^5.104.3",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
+    "react-markdown": "10.1.0",
+    "react-router": "^8.5.3",
+    "remark-breaks": "4.0.0",
+    "remark-gfm": "4.0.1"
+  },
+  "devDependencies": {
+    "@connectrpc/connect-node": "2.3.0",
+    "@types/node": "^24.13.3",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^6.1.1",
+    "playwright-core": "1.58.2",
+    "tsx": "4.23.15",
+    "typescript": "~6.0.2",
+    "vite": "^8.3.0"
+  }
+}

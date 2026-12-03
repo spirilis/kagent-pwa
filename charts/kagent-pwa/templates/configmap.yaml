@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kagent-pwa.fullname" . }}
+  labels:
+    {{- include "kagent-pwa.labels" . | nindent 4 }}
+data:
+  # Read by the app through KAGENT_PWA_CONFIG. Credentials are not in here:
+  # every *File path points into the Secret mounted at
+  # {{ include "kagent-pwa.secretDir" . }}/.
+  config.yaml: |
+    {{- include "kagent-pwa.config" . | nindent 4 }}

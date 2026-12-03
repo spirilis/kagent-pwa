@@ -1,0 +1,14 @@
+{{- /* Only with more than one replica: a PDB on a single pod blocks node drains. */ -}}
+{{- if include "kagent-pwa.pdbEnabled" . }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "kagent-pwa.fullname" . }}
+  labels:
+    {{- include "kagent-pwa.labels" . | nindent 4 }}
+spec:
+  minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "kagent-pwa.selectorLabels" . | nindent 6 }}
+{{- end }}
