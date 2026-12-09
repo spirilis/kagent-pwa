@@ -372,3 +372,30 @@ select.input { appearance: auto; }
 .toolrun-list { list-style: none; margin: 0; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .toolrun-list .tool summary { font-weight: 600; }
 .tool pre.tool-result { border-top: 1.5px solid var(--rule); }
+
+/* The agent details card (pages/chats/AgentDetails.tsx): a modal <dialog> over ~90% of the screen. */
+.title-tap { all: unset; display: inline; font: inherit; color: inherit; letter-spacing: inherit; word-break: inherit; cursor: inherit; -webkit-tap-highlight-color: transparent; }
+.title-tap:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
+.card-dialog { width: 90vw; max-width: 720px; height: 90dvh; max-height: 90dvh; margin: auto; padding: 0; border: 2px solid var(--edge); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 6px 0 var(--edge); overscroll-behavior: contain; }
+.card-dialog[open] { display: flex; flex-direction: column; }
+.card-dialog::backdrop { background: var(--scrim); }
+.card-dialog-head { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 14px 8px 10px 18px; border-bottom: 1.5px solid var(--rule); }
+.card-dialog-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding-top: 4px; }
+.card-dialog-title { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; word-break: break-word; }
+.card-dialog-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 18px; }
+.card-dialog-body .kv dd { word-break: break-word; }
+.dl-part { display: flex; flex-direction: column; gap: 8px; }
+.dl-part > .eyebrow { margin: 0; }
+.tags { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
+.tag { display: inline-flex; align-items: center; min-height: 26px; padding: 2px 10px; border: 1.5px solid var(--line); border-radius: 13px; background: var(--surface); font-size: 13px; font-weight: 600; color: var(--text-2); max-width: 100%; overflow-wrap: anywhere; }
+.tag.mono { font-weight: 500; font-size: 12.5px; }
+.tag-strong { color: var(--text); border-color: var(--edge); }
+.tag-warn { background: var(--warning-bg); color: var(--warning-text); border-color: var(--warning-border); }
+.dl-servers { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.dl-servers li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dl-tools { flex-basis: 100%; overflow-wrap: anywhere; }
+.dl-warnings { margin: 0; padding-left: 18px; font-size: 14px; color: var(--warning-text); }
+.prompt-view { min-height: 160px; max-height: 45dvh; resize: none; overflow: auto; font-size: 14px; background: var(--code-bg); color: var(--code-text); font-family: var(--mono); }
+.tpl-box { display: flex; flex-direction: column; gap: 16px; padding: 12px 14px 16px; border: 2px solid var(--edge); border-radius: 12px; }
+.tpl-box-head { display: flex; flex-direction: column; gap: 2px; padding-bottom: 10px; border-bottom: 1.5px solid var(--rule); }
+.tpl-box-name { font-size: 17px; font-weight: 700; word-break: break-word; }

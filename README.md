@@ -3,7 +3,7 @@
 A phone-first web app for [kagent](https://kagent.dev), installable from Chrome on Android. The bottom bar holds
 **Chats** and **Schedules**; the ☰ menu holds the rest:
 
-- **Chats**: chat with your agents, with streamed answers, tool calls, tool approvals and questions from the agent.
+- **Chats**: chat with your agents, with streamed answers, tool calls, tool approvals and questions from the agent. Tapping an agent's name on its chats page opens a read-only card with its details: system prompt, model config, template, MCP servers and egress policies.
   Swipe left or right to step through the list you opened the chat from: an agent's chats, Recent (every agent's,
   most recently used first) or a schedule's runs. How many chats Recent holds (1–100, 20 by default) is typed on Me and
   kept in the browser.

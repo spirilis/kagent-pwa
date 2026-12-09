@@ -244,6 +244,71 @@ try {
   await p.getByRole('heading', { name: 'k8s-agent' }).waitFor()
   check(await p.getByRole('list', { name: 'Chats' }).locator('li').first().innerText().then((t) => t.includes('New chat')), 'New chat is the first row')
   await swipePageAndBack(p, 'an agent')
+  check(!(await p.getByRole('dialog').isVisible()), 'swiping from the title pages without opening the agent card')
+
+  // ---------- agent details card: tap the agent's name (not styled as a link) ----------
+  const agentUrl = p.url()
+  const titleTap = p.locator('.pager .hero .title button')
+  check(await p.locator('.pager .hero .title a').count() === 0 &&
+    await titleTap.evaluate((b) => { const c = getComputedStyle(b); return c.textDecorationLine === 'none' && c.cursor !== 'pointer' && c.backgroundColor === 'rgba(0, 0, 0, 0)' }),
+  "the agent's name is plain heading text, not a link")
+  // A swipe that starts on the name itself still pages, and opens no card.
+  {
+    await p.waitForTimeout(400) // the slide-in settles (mid-animation the name is still off to the side)
+    const b = await titleTap.boundingBox()
+    const from = { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+    await touchDrag(p, from, { x: from.x + 230, y: from.y + 6 }) // k8s-agent is 2 of 4: the previous agent
+    await p.waitForURL((u) => u.toString() !== agentUrl, { timeout: 5000 })
+    check(!(await p.getByRole('dialog').isVisible()), 'a swipe starting on the name pages, with no card')
+    await p.goto(agentUrl)
+    await p.getByRole('heading', { name: 'k8s-agent' }).waitFor()
+  }
+  const card = p.getByRole('dialog', { name: 'k8s-agent' })
+  await titleTap.click()
+  await card.waitFor()
+  const box = await card.boundingBox()
+  const vp = p.viewportSize()
+  check(p.url() === agentUrl && box.width >= vp.width * 0.85 && box.height >= vp.height * 0.85,
+    `tapping the name opens the agent card over ~90% of the screen, same page (${Math.round(box.width)}x${Math.round(box.height)} of ${vp.width}x${vp.height})`)
+  const tplBox = card.getByRole('region', { name: 'From template k8s-agent' })
+  await tplBox.getByRole('textbox', { name: 'System prompt' }).waitFor()
+  check(await tplBox.getByRole('textbox', { name: 'System prompt' }).inputValue() === 'You are a Kubernetes operations assistant.' &&
+    await tplBox.getByRole('textbox', { name: 'System prompt' }).evaluate((t) => t.readOnly) &&
+    (await tplBox.innerText()).includes('default-model-config'),
+  "the card boxes the template's read-only system prompt and model config under its name")
+  const tplText = await tplBox.innerText()
+  check(tplText.split('kagent-tool-server').length === 2 && /Needs approval\s+k8s_delete_pod/.test(tplText) && tplText.includes('builtin: kagent-builtin-prompts'),
+    'MCP servers are listed once each, naming the tools that need approval, and prompt sources')
+  check((await card.innerText()).includes('Harness') && !(await tplBox.innerText()).includes('Harness'), "the agent's own settings sit outside the template box")
+  await shoot(p, 'phone-agent-card')
+  await card.getByRole('button', { name: 'Close agent details' }).click()
+  await card.waitFor({ state: 'hidden' })
+  check(p.url() === agentUrl, 'the X closes the card, back on the agent page')
+
+  await p.goto(BASE + '/ui/chats/kagent/release-notes')
+  await p.locator('.pager .hero .title button').click()
+  const rn = p.getByRole('dialog', { name: 'release-notes' })
+  await rn.waitFor()
+  const rnText = await rn.innerText()
+  check(await rn.locator('.tpl-box').count() === 0 && rnText.includes('github-api') && rnText.includes('github-mcp') && rnText.includes('All tools') &&
+    await rn.getByRole('textbox', { name: 'System prompt' }).inputValue() === 'You write short, accurate release notes.',
+  'an inline agent shows its prompt, MCP servers and egress policies without a template box')
+  await p.keyboard.press('Escape')
+  await rn.waitFor({ state: 'hidden' })
+  check(true, 'Escape closes the card')
+
+  await p.goto(BASE + '/ui/chats/kagent/support-triage')
+  await p.locator('.pager .hero .title button').click()
+  const st = p.getByRole('dialog', { name: 'support-triage' })
+  await st.getByText('From ConfigMap').waitFor()
+  check((await st.innerText()).includes('support-prompts') && await st.getByRole('textbox', { name: 'System prompt' }).count() === 0,
+    'a prompt kept in a ConfigMap is named, not shown empty')
+  await p.mouse.click(3, Math.round(vp.height / 2))
+  await st.waitFor({ state: 'hidden' })
+  check(true, 'a tap outside the card closes it')
+  await p.goto(agentUrl)
+  await p.getByRole('heading', { name: 'k8s-agent' }).waitFor()
+
   const blank = await p.evaluate(() => {
     const bar = document.querySelector('.bottombar').getBoundingClientRect().top
     const list = document.querySelector('.pager .list').getBoundingClientRect().bottom
@@ -407,7 +472,7 @@ try {
   await firstDelete.waitFor()
   await p.waitForTimeout(250)
   await shoot(p, 'phone-chat-row')
-  await p.getByRole('heading', { name: 'k8s-agent' }).click()
+  await p.locator('.topbar .page-pos').click()
   await firstDelete.waitFor({ state: 'hidden' })
   check(true, 'a chat-row swipe reveals Delete, and a tap elsewhere hides it')
   // Delete the chat made above (first now: it was used last), not a seeded one the schedule steps open.

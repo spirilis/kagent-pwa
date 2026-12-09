@@ -41,11 +41,24 @@ export interface ToolBinding {
   subAgent?: { name: string; description?: string; templateRef: { name: string } }
 }
 
+export interface ArtifactSource {
+  oci?: string
+  git?: { url: string; commit: string }
+  bucket?: { s3: { endpoint: string; bucket: string; key: string } }
+  path?: string
+}
+
 export interface AgentTemplateSpec {
   description?: string
-  modelConfig?: { name: string; namespace?: string }
+  modelConfig?: { name: string; namespace?: string; group?: string; kind?: string }
   systemPrompt?: string
+  systemPromptFrom?: { name: string; key: string }
+  outputSchema?: unknown
+  outputSchemaFrom?: { name: string; key: string }
+  promptTemplate?: { dataSources?: { name: string; alias?: string }[] }
   tools?: ToolBinding[]
+  skills?: { name: string; source: ArtifactSource }[]
+  plugins?: { source: ArtifactSource; skills?: string[] }[]
   [k: string]: unknown
 }
 
@@ -53,10 +66,11 @@ export interface AgentSpec {
   template: { inline?: AgentTemplateSpec; ref?: { name: string } }
   harnessRef?: { name: string }
   egressPolicyRefs?: { name: string }[]
+  workspace?: { repositories?: { url?: string; [k: string]: unknown }[] }
   [k: string]: unknown
 }
 
-export type AgentCR = CR<AgentSpec, { conditions?: Condition[]; latestSuccessfulRevision?: string | number }>
+export type AgentCR = CR<AgentSpec, { conditions?: Condition[]; latestSuccessfulRevision?: string | number; warnings?: string[] }>
 export type AgentTemplateCR = CR<AgentTemplateSpec>
 
 export interface ValueRef {

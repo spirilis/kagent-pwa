@@ -579,3 +579,15 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
   as you type whenever it holds a whole number in range; on leaving the field anything else reverts to the saved
   number. Stored values outside 1–100 read as 20.
 - [x] Smoke: 0 is not kept; typing 2 lists 2 under Recent, still after a reload, and Me shows 2.
+
+## Round 16 — agent details card (2026-12-09), 0.1.16
+- [x] Tapping the agent's name on its chats page (plain heading text, no link styling: found by accident) opens a
+  read-only card, a modal `<dialog>` over ~90% of the screen; X, Escape, the back gesture or a tap outside close it.
+- [x] Agent-level: namespace, ready state, harness, revision, egress policies, workspace repos, warnings. From
+  the template (boxed under the template's name when `template.ref`, unboxed when inline): description, model
+  config, system prompt (read-only textarea; a ConfigMap source is named, as no API resolves it), prompt sources,
+  MCP servers (deduped, tools and which need approval), sub-agents, skills, plugins, output schema. The template
+  is read only while the card is open.
+- [x] A swipe that starts on the name still pages (the name's button is not in the pager's ignore list).
+- [x] Smoke: name is not a link; swipe from it pages, no card; card size, template box with prompt and model
+  config, servers once each, approval tools; inline agent without a box; ConfigMap prompt; X, Escape, outside tap.

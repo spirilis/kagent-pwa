@@ -71,10 +71,11 @@ export function useTemplates() {
   })
 }
 
-export function useTemplate(namespace: string, name: string) {
+export function useTemplate(namespace: string, name: string, enabled = true) {
   return useQuery({
     queryKey: ['agentTemplate', namespace, name],
     queryFn: () => getTemplate(namespace, name),
+    enabled,
   })
 }
 

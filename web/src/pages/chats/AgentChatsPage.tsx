@@ -1,6 +1,7 @@
 // One agent's chats: "New chat" is the first row, then the chats (swipe one left to delete it). Swipe the page
 // itself (anywhere but a chat row) left/right for the next/previous agent, in the order Chats lists them.
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText } from '../../api'
 import { Chevron, Plus, StatusDot } from '../../components/Icons'
@@ -13,6 +14,7 @@ import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
 import { useWrite } from '../../hooks'
 import { isReady, newRequestId, relTime, unwrap, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
+import { AgentDetails } from './AgentDetails'
 import { agentDescription, useAgents } from './AgentsPage'
 import { DeleteChatButton, useAgentSessions } from './sessions'
 import { useBackfillTitles } from './titler'
@@ -32,6 +34,9 @@ export function AgentChatsPage() {
   const a = useAgent(ns, agent)
   const sessions = useAgentSessions(ns, agent, true)
   useBackfillTitles(sessions.data)
+  // The agent's details card, opened by tapping its name (no link styling: found by accident). Closed when a
+  // swipe moves to another agent.
+  const [details, setDetails] = useState<string>()
   const create = useWrite(async () =>
     (await rpc(SessionService).createSession({ agent: { namespace: ns, name: agent }, requestId: newRequestId() })).session)
 
@@ -40,9 +45,11 @@ export function AgentChatsPage() {
       <TopBar back="/chats" backLabel="Chats">
         <PagerPos sib={sib} what="Agent" />
       </TopBar>
-      <Pager sib={sib} to={(id) => `/chats/${ns}/${id}`} ignore=".swipe-row, button, input, textarea, select">
+      <Pager sib={sib} to={(id) => `/chats/${ns}/${id}`} ignore=".swipe-row, button:not(.title-tap), input, textarea, select">
       <section className="hero">
-        <h1 className="title">{agent}</h1>
+        <h1 className="title">
+          <button type="button" className="title-tap" onClick={() => a.data && setDetails(`${ns}/${agent}`)}>{agent}</button>
+        </h1>
         {a.data && agentDescription(a.data) && <p className="lede">{agentDescription(a.data)}</p>}
         {a.data && !isReady(a.data) && <p className="hint"><StatusDot tone="warn" label="Not ready" /> This agent is not ready yet.</p>}
       </section>
@@ -73,6 +80,7 @@ export function AgentChatsPage() {
         {sessions.error && <p className="error">{errorText(sessions.error)}</p>}
       </section>
       </Pager>
+      {a.data && <AgentDetails agent={a.data} open={details === `${ns}/${agent}`} onClose={() => setDetails(undefined)} />}
     </>
   )
 }
