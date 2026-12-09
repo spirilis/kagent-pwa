@@ -573,3 +573,9 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 - [x] Smoke: 2nd Recent chat is "2 of 3", swipe left opens the release-notes chat with `?from=recent`, swipe
   right returns, Back lands on Chats; limit 3 on Me lists 3, still after a reload.
 - [x] make test, make ui-test pass. Chart 0.1.14.
+
+## Round 15 — Recent chats as a number (2026-12-09), 0.1.15
+- [x] User asked for a number entry instead of the fixed list. Me: a number field, 1–100 (default 20). It saves
+  as you type whenever it holds a whole number in range; on leaving the field anything else reverts to the saved
+  number. Stored values outside 1–100 read as 20.
+- [x] Smoke: 0 is not kept; typing 2 lists 2 under Recent, still after a reload, and Me shows 2.

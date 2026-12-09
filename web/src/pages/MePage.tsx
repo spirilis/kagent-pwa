@@ -1,17 +1,17 @@
 // Who you are: your auth.kagent.dev/User first (the subject future RBAC rules will name), then how the
 // controller knows you, sign-out, the theme and this device's chat settings, then the server facts.
 import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { api, type Info } from '../api'
 import { TopBar, useControllerVersion } from '../components/Layout'
 import { ThemeSwitch } from '../components/ThemeSwitch'
-import { RECENT_CHOICES, setRecentLimit, useRecentLimit } from './chats/sessions'
+import { RECENT_MAX, RECENT_MIN, recentCount, setRecentLimit, useRecentLimit } from './chats/sessions'
 import { setShowTitler, useShowTitler } from './chats/titler'
 
 export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void }) {
   const me = useQuery({ queryKey: ['whoami'], queryFn: api.whoami })
   const version = useControllerVersion()
   const showTitler = useShowTitler()
-  const recentLimit = useRecentLimit()
   const u = me.data?.user
   const c = me.data?.controller
   return (
@@ -55,14 +55,8 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
         <ThemeSwitch />
       </section>
       <section className="section">
-        <div className="field">
-          <label htmlFor="recent-limit">Recent chats</label>
-          <select id="recent-limit" className="input" value={recentLimit}
-            onChange={(e) => setRecentLimit(Number(e.target.value))}>
-            {RECENT_CHOICES.map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </div>
-        <p className="hint">How many chats Chats lists under Recent. A chat opened from there swipes through the
+        <RecentLimitField />
+        <p className="hint">How many chats ({RECENT_MIN}–{RECENT_MAX}) Chats lists under Recent. A chat opened from there swipes through the
           same ones (on this device).</p>
       </section>
       {info.titlerAgent && (
@@ -84,5 +78,27 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
         </dl>
       </section>
     </>
+  )
+}
+
+/** Recent's length: saved as you type whenever the field holds a whole number in range; on leaving the field
+ * anything else goes back to the saved number. */
+function RecentLimitField() {
+  const saved = useRecentLimit()
+  const [draft, setDraft] = useState<string>()
+  const value = draft ?? String(saved)
+  const valid = recentCount(value) !== undefined
+  return (
+    <div className="field">
+      <label htmlFor="recent-limit">Recent chats</label>
+      <input id="recent-limit" className="input" type="number" inputMode="numeric" min={RECENT_MIN} max={RECENT_MAX}
+        step={1} value={value} aria-invalid={!valid}
+        onChange={(e) => {
+          setDraft(e.target.value)
+          const n = recentCount(e.target.value)
+          if (n !== undefined) setRecentLimit(n)
+        }}
+        onBlur={() => setDraft(undefined)} />
+    </div>
   )
 }

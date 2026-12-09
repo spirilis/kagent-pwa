@@ -71,12 +71,16 @@ export function useAgentSessions(namespace: string, name: string, fresh = false,
 }
 
 /** How many chats Recent lists (and a chat opened from it swipes through): set on Me, kept in this browser. */
-export const RECENT_CHOICES = [3, 5, 10, 20, 50] as const
+export const RECENT_MIN = 1
+export const RECENT_MAX = 100
 export const RECENT_DEFAULT = 20
-const recentLimit = stored('kagent-pwa.recentLimit', RECENT_DEFAULT, (raw) => {
+/** A whole number of chats within range, else undefined. */
+export const recentCount = (raw: string | null): number | undefined => {
+  if (raw === null || !/^\s*\d+\s*$/.test(raw)) return undefined
   const n = Number(raw)
-  return raw !== null && (RECENT_CHOICES as readonly number[]).includes(n) ? n : RECENT_DEFAULT
-})
+  return n >= RECENT_MIN && n <= RECENT_MAX ? n : undefined
+}
+const recentLimit = stored('kagent-pwa.recentLimit', RECENT_DEFAULT, (raw) => recentCount(raw) ?? RECENT_DEFAULT)
 export const setRecentLimit = recentLimit.set
 export const useRecentLimit = recentLimit.use
 

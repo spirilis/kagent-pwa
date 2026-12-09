@@ -4,5 +4,5 @@ description: >-
   Phone-first web UI for kagent. Exposure via Service only, Ingress or Gateway API, with
   cert-manager TLS and an optional ExternalDNS DNSEndpoint.
 type: application
-version: 0.1.14
-appVersion: "0.1.14"
+version: 0.1.15
+appVersion: "0.1.15"
