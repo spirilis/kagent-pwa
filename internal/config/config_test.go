@@ -77,3 +77,29 @@ func TestTitlerAgentLoads(t *testing.T) {
 		t.Errorf("KAGENT_PWA_TITLER_AGENT did not override: %q", c.Titler.Agent)
 	}
 }
+
+func TestTitlerDefaultsAndEnv(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tt := c.Titler
+	if tt.MaxConcurrent != 10 || tt.MaxQueuedPerUser != 5 || tt.PollIntervalMs != 2000 || tt.RotateAfter != 10 ||
+		tt.KeepRetired != 1 || tt.GCInterval.Minutes() != 10 || tt.LeaseName != "kagent-pwa-titler" {
+		t.Errorf("defaults = %+v", tt)
+	}
+	t.Setenv("KAGENT_PWA_TITLER_MAX_CONCURRENT", "3")
+	t.Setenv("KAGENT_PWA_TITLER_POLL_INTERVAL_MS", "750")
+	t.Setenv("KAGENT_PWA_POD_IP", "10.0.0.7")
+	if c, err = Load(""); err != nil || c.Titler.MaxConcurrent != 3 || c.Titler.PollIntervalMs != 750 || c.Pod.IP != "10.0.0.7" {
+		t.Errorf("env: %+v %+v %v", c.Titler, c.Pod, err)
+	}
+	for k, v := range map[string]string{"KAGENT_PWA_TITLER_POLL_INTERVAL_MS": "100", "KAGENT_PWA_TITLER_MAX_QUEUED_PER_USER": "x"} {
+		t.Run(k, func(t *testing.T) {
+			t.Setenv(k, v)
+			if _, err := Load(""); err == nil {
+				t.Errorf("%s=%s loaded", k, v)
+			}
+		})
+	}
+}

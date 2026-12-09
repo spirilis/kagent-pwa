@@ -57,12 +57,36 @@ controller:
     #     github:alice: admin@kagent.dev
     userIdMap: {}
 
-# Chat titles. After each turn the browser sends a chat's last few exchanges
-# to this agent and saves its one-line reply as the chat's name (kagent's
+# Chat titles. After each turn (and for untitled chats a list shows) the
+# browser asks the server to title the chat. The server sends the chat's last
+# few exchanges to this agent, in a titler chat it keeps for each user (as that
+# user), and saves the one-line reply as the chat's name (kagent's
 # Session.name), so chats stop saying "Untitled chat". The agent and its own
 # chats are hidden in the app unless "Show the titler agent" is on (Me).
+#
+# One replica does all the titling, elected with a coordination.k8s.io Lease
+# (needs rbac.create); the others pass title requests to it. Queued requests
+# are kept in memory only: a restart drops them and the browser asks again.
 titler:
   enabled: false
+  # Titler turns running at once, across all users. Each running turn keeps one
+  # user's titler chat awake on agent-substrate.
+  maxConcurrent: 10
+  # A user's title requests queued or running at once; more answer 429. Also how
+  # many the browser keeps outstanding (at most 20).
+  maxQueuedPerUser: 5
+  # How often (milliseconds, 500-60000) the browser checks on its outstanding
+  # title requests, in the background.
+  pollIntervalMs: 2000
+  # Turns in one titler chat before the server starts a new one (keeps the
+  # titler's history, and so its token use, short).
+  rotateAfter: 10
+  # Full titler chats kept per user; older and failed ones are deleted.
+  keepRetired: 1
+  # How often the leader cleans up every recently seen user's titler chats.
+  gcInterval: 10m
+  # The Lease electing the titling replica ("" = <fullname>-titler).
+  leaseName: ""
   # The Agent, in the app's namespace ("" = <fullname>-titler).
   agentName: ""
   # true: the chart makes the Agent. false: agentName names one you manage.
@@ -205,6 +229,17 @@ service:
   # Prometheus metrics (:9090/metrics) as the named port `metrics`.
   metricsPort: 9090
   annotations: {}
+
+# --- Prometheus Operator ------------------------------------------------------
+# A PodMonitor scraping each pod's `metrics` port (/metrics). Needs the
+# monitoring.coreos.com CRDs, so it is off by default.
+metrics:
+  podMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    # Extra labels, e.g. the `release` your Prometheus selects PodMonitors by.
+    labels: {}
 
 # --- Exposure: Ingress and/or Gateway API ------------------------------------
 ingress:

@@ -6,23 +6,47 @@
   ui/src/api/ApiError.ts      -> web/src/kagent/ApiError.ts
   ui/src/api/hooks/useConversation.ts, ui/src/api/randomId.ts -> web/src/kagent/...
   ui/src/components/conversation/useDictation.ts -> web/src/kagent/useDictation.ts
+  go/api/gen/kagent/api/v1/{sessions,sessions_grpc,common,runtime}.pb.go -> internal/gen/kagent/api/v1
+                              grpc-go stubs the server's titler calls SessionService with
 
 Their app-level imports are small shims this script does not touch: web/src/kagent/{transport,shareToken,
 runtimeConfig}.ts and web/src/kagent/conversation/index.ts; attachments.ts loses its markdown link finder.
 
-    python3 -I scripts/sync-kagent.py [--src ../kagent/kagent]
+    python3 -I scripts/sync-kagent.py [--src ../kagent/kagent] [--go-only]
+
+--go-only re-vendors just the Go stubs, from the kagent commit web/src/kagent/SOURCE already names (git show),
+so the Go and TypeScript stubs always come from one commit.
 
 kagent is Apache-2.0; the copied files keep their content and web/src/kagent/SOURCE records the commit.
 """
 import argparse, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GO_STUBS = ['sessions.pb.go', 'sessions_grpc.pb.go', 'common.pb.go', 'runtime.pb.go']
+GO_SRC = 'go/api/gen/kagent/api/v1'
+
+def vendor_go(src, rev):
+    """Copies the Go stubs at kagent commit rev (git show, so the checkout's own state does not matter)."""
+    out = os.path.join(HERE, 'internal', 'gen', 'kagent', 'api', 'v1')
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    for f in GO_STUBS:
+        body = subprocess.run(['git', '-C', src, 'show', f'{rev}:{GO_SRC}/{f}'], capture_output=True, text=True, check=True).stdout
+        open(os.path.join(out, f), 'w').write(body)
+    full = subprocess.run(['git', '-C', src, 'log', '-1', '--format=%H %s', rev], capture_output=True, text=True, check=True).stdout.strip()
+    open(os.path.join(out, 'SOURCE'), 'w').write(f'{full}\n')
+    print(f'vendored kagent Go stubs {full[:12]} into internal/gen/kagent/api/v1')
+
 CONV = ['a2aGrpcConversationClient.ts', 'a2aMetadata.ts', 'hitl.ts', 'transcriptOrder.ts', 'turnMachine.ts', 'types.ts']
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--src', default=os.path.join(HERE, '..', 'kagent', 'kagent'))
-    src = os.path.abspath(ap.parse_args().src)
+    ap.add_argument('--go-only', action='store_true')
+    args = ap.parse_args()
+    src = os.path.abspath(args.src)
+    if args.go_only:
+        return vendor_go(src, open(os.path.join(HERE, 'web', 'src', 'kagent', 'SOURCE')).read().split()[0])
     ui = os.path.join(src, 'ui', 'src')
     if not os.path.isdir(ui):
         sys.exit(f'no kagent UI at {ui}')
@@ -59,5 +83,6 @@ def main():
     open(os.path.join(web, 'kagent', 'SOURCE'), 'w').write(f'{rev}\n')
     open(os.path.join(gen, 'SOURCE'), 'w').write(f'{rev}\n')
     print(f'vendored kagent {rev[:12]} into web/src/gen and web/src/kagent')
+    vendor_go(src, rev.split()[0])
 
 main()

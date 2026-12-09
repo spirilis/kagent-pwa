@@ -123,16 +123,40 @@ kagent stores one display name per chat (`Session.name`, in its database) and ne
 would say "Untitled chat". kagent-pwa names them with a **titler agent**: an ordinary kagent Agent with no tools,
 so its model, credentials and egress are kagent's own.
 
-- When a turn finishes, the browser reads the chat's last 3 exchanges back from kagent (text only, about 4 KB at
-  most) and sends them to the titler, with the chat's current title. It saves the reply, cleaned to one line of
-  at most 10 words, with `SessionService/UpdateSessionName` as the signed-in user (only a chat's owner may
-  rename it). The title follows the chat as it moves on.
-- Chats with no name (older ones, scheduled runs) are titled when a list shows them, three per list view.
-- Every call to an agent is a turn in some chat, and a new chat starts a runtime. So each user keeps one
-  titler chat ("Chat titles") with a turn per title, replaced after 20 turns so its history stays short.
+- The **server** does the titling; the browser only asks. When a turn finishes, and for chats with no name
+  (older ones, scheduled runs) a list shows (three per list view), the browser calls
+  `POST /api/v1/chats/{id}/title` and carries on: nothing waits on it.
+- The server reads the chat's last 3 exchanges back from kagent (text only, about 4 KB at most; reading a chat
+  never wakes its runtime) and sends them to the titler with the chat's current title. It saves the reply,
+  cleaned to one line of at most 10 words, with `UpdateSessionName`. Every call is made **as the chat's owner**:
+  a chat that isn't yours answers 404, exactly like a missing one.
+- Every call to an agent is a turn in some chat, and a new chat starts a runtime. So the server keeps one titler
+  chat ("Chat titles") per user, owned by that user, with a turn per title. After `titler.rotateAfter` (10)
+  turns it starts a new one, so the titler's history (and token use) stays short. It keeps
+  `titler.keepRetired` (1) full ones and deletes older and failed ones, after each rotation and every
+  `titler.gcInterval` (10m).
+- Requests queue in memory, one queue per user (a titler chat takes one turn at a time). A user may have
+  `titler.maxQueuedPerUser` (5) queued or running; `titler.maxConcurrent` (10) turns run at once across all users.
+  A restart drops the queues; the browser asks again on a later view.
+- One replica does all the titling, elected with a Lease (`<release>-titler`); the others pass title requests
+  to it, with the caller's own sign-in.
 - The titler agent and its chats are hidden from the app's lists. **Show the titler agent** on Me (per device)
   lists them. kagent's own UI shows them as usual.
-- Titling runs in the browser: a chat is titled while the app is open, one title at a time per tab.
+
+| Route (signed in) | Answers |
+|---|---|
+| `POST /api/v1/chats/{id}/title` | 202 queued (with `Location`), 409 already underway, 200 `{state:"current", name}` already titled for its latest turn, 404 not your chat, 422 the titler's own chat, 429 your queue is full, 503 titling off or no leader (both with `Retry-After`) |
+| `GET /api/v1/titles?chat=…` (≤ 20) | `{"<id>": {state: queued\|running\|done\|failed\|none, name?, error?}}`, only your own requests |
+| `GET /api/v1/titler/stats` | counts only: queued, running, users, totals, titler chats rotated/deleted, last cleanup |
+
+The browser polls `/api/v1/titles` in the background every `titler.pollIntervalMs` (2000) while it has requests
+outstanding, pauses while the tab is hidden, and swaps the title in place when it lands.
+
+Metrics (`:9090/metrics`): `kagent_pwa_titler_requests_total{result}`, `_jobs_total{outcome}`,
+`_job_duration_seconds`, `_running` (turns running now), `_queue_depth{user}` (each user's queue, labelled with
+their kagent user id; a series goes away when its queue empties), `_queued`, `_chats_rotated_total`,
+`_chats_deleted_total`, `_gc_runs_total{result}`, and `kagent_pwa_leader`. The chart can make a PodMonitor
+(`metrics.podMonitor.enabled`, off by default: it needs the Prometheus Operator CRDs).
 
 Turn it on in the chart (`titler.enabled`, `titler.harness`, and a ModelConfig: `titler.modelConfig`, or
 `titler.model.create` to make a cheaper one just for titles). Without the chart, name an existing Agent in the
@@ -148,6 +172,13 @@ metricsListen: ":9090"
 namespace: kagent                # the one namespace the app works in
 titler:
   agent: kagent-pwa-titler       # optional: the agent that titles chats (see Chat titles)
+  maxConcurrent: 10              # titler turns at once, all users
+  maxQueuedPerUser: 5            # a user's queued or running title requests
+  pollIntervalMs: 2000           # the browser's background status poll
+  rotateAfter: 10                # turns per titler chat
+  keepRetired: 1                 # full titler chats kept per user
+  gcInterval: 10m
+  leaseName: kagent-pwa-titler   # the Lease electing the titling replica
 controller:
   url: http://kagent-controller.kagent:8083
   identity:
@@ -186,7 +217,9 @@ The OAuth apps' callback is `<issuer>/callback`. The UI registers itself as the 
 `kagent-pwa-ui` with redirect `<issuer>/ui/callback`.
 
 Environment overrides: `KAGENT_PWA_LISTEN`, `_METRICS_LISTEN`, `_CONTROLLER_URL`, `_IDENTITY_MODE`,
-`_USER_ID_CLAIM`, `_LOCAL_USERS_FILE`, `_SESSION_KEY_FILE`, `_NAMESPACE`, `_KUBE_URL` and `_TITLER_AGENT`. `KAGENT_PWA_DEV_NO_AUTH=true` is for local
+`_USER_ID_CLAIM`, `_LOCAL_USERS_FILE`, `_SESSION_KEY_FILE`, `_NAMESPACE`, `_KUBE_URL`, `_TITLER_AGENT`, `_TITLER_MAX_CONCURRENT`, `_TITLER_MAX_QUEUED_PER_USER`,
+`_TITLER_POLL_INTERVAL_MS`, `_TITLER_ROTATE_AFTER`, `_TITLER_KEEP_RETIRED`, `_TITLER_GC_INTERVAL`, `_TITLER_LEASE_NAME`,
+and `_POD_NAME`/`_POD_IP` (set by the chart from the downward API). `KAGENT_PWA_DEV_NO_AUTH=true` is for local
 development only.
 
 To add a local user (the password needs at least 12 characters):

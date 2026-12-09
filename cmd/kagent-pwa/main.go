@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -21,11 +22,15 @@ import (
 
 	"github.com/spirilis/kagent-pwa/internal/authn"
 	"github.com/spirilis/kagent-pwa/internal/config"
+	"github.com/spirilis/kagent-pwa/internal/controller"
 	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
 	"github.com/spirilis/kagent-pwa/internal/httpapi"
+	"github.com/spirilis/kagent-pwa/internal/identity"
 	"github.com/spirilis/kagent-pwa/internal/kube"
+	"github.com/spirilis/kagent-pwa/internal/leader"
 	"github.com/spirilis/kagent-pwa/internal/manualsecret"
 	"github.com/spirilis/kagent-pwa/internal/metrics"
+	"github.com/spirilis/kagent-pwa/internal/titler"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
 )
 
@@ -111,24 +116,35 @@ func serve(cfgPath string, log *slog.Logger) error {
 	// Typed-in egress credentials are written to Secrets through the Kubernetes API (the controller's
 	// EgressPolicy RPCs carry no secret material). Without an API server the feature is off, not fatal.
 	var secrets *manualsecret.Store
+	var kc *kube.Client
 	if !cfg.Kube.Disabled {
-		kc, err := kube.New(kube.Options{URL: cfg.Kube.URL, TokenFile: cfg.Kube.TokenFile, CAFile: cfg.Kube.CAFile})
-		if err != nil {
-			log.Info("typed-in egress secrets are off", "reason", err)
+		var kerr error
+		if kc, kerr = kube.New(kube.Options{URL: cfg.Kube.URL, TokenFile: cfg.Kube.TokenFile, CAFile: cfg.Kube.CAFile}); kerr != nil {
+			log.Info("typed-in egress secrets and the titling lease are off", "reason", kerr)
+			kc = nil
 		} else {
 			secrets = &manualsecret.Store{API: kc, Namespace: cfg.Namespace}
 		}
 	}
 	log.Info("namespace", "name", cfg.Namespace, "typedInSecrets", secrets != nil)
 
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	srv := &httpapi.Server{Version: version, Auth: auth, Proxy: proxy, Asserter: asserter,
 		Namespace: cfg.Namespace, TitlerAgent: cfg.Titler.Agent, Secrets: secrets, Authz: authz, Logger: log}
+	var background []<-chan struct{} // what must finish before exit (the lease release)
+	if cfg.Titler.Agent != "" {
+		done, err := startTitler(ctx, cfg, asserter, kc, srv, log)
+		if err != nil {
+			return err
+		}
+		background = append(background, done...)
+	}
 	api := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
 	met := &http.Server{Addr: cfg.MetricsListen, Handler: metrics.Handler(), ReadHeaderTimeout: 10 * time.Second}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	errc := make(chan error, 2)
 	for _, s := range []*http.Server{api, met} {
 		go func() {
@@ -141,10 +157,56 @@ func serve(cfgPath string, log *slog.Logger) error {
 	select {
 	case <-ctx.Done():
 	case err = <-errc:
+		stop()
 	}
 	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = api.Shutdown(shut)
 	_ = met.Shutdown(shut)
+	for _, d := range background {
+		select {
+		case <-d:
+		case <-shut.Done():
+		}
+	}
 	return err
+}
+
+// startTitler runs server-side chat titling: the service, and the Lease that picks the one replica doing it.
+// The returned channels close once the background work has stopped (the lease released) after ctx ends.
+func startTitler(ctx context.Context, cfg *config.Config, asserter *upstream.Asserter, kc *kube.Client, srv *httpapi.Server, log *slog.Logger) ([]<-chan struct{}, error) {
+	cc, err := controller.New(cfg.Controller.URL, asserter)
+	if err != nil {
+		return nil, fmt.Errorf("titler: %w", err)
+	}
+	t := cfg.Titler
+	svc := titler.New(titler.Options{
+		Agent:         controller.Ref{Namespace: cfg.Namespace, Name: t.Agent},
+		MaxConcurrent: t.MaxConcurrent, MaxQueuedPerUser: t.MaxQueuedPerUser,
+		RotateAfter: t.RotateAfter, KeepRetired: t.KeepRetired, GCInterval: t.GCInterval, Logger: log,
+	}, func(u identity.User) (titler.Controller, error) { return cc.As(u) })
+	_, port, _ := net.SplitHostPort(cfg.Listen)
+	srv.Titler, srv.ForwardPort = svc, port
+	srv.TitlerPollMs, srv.TitlerMaxOutstanding = t.PollIntervalMs, t.MaxQueuedPerUser
+
+	svcDone := make(chan struct{})
+	go func() { defer close(svcDone); defer cc.Close(); svc.Run(ctx) }()
+	done := []<-chan struct{}{svcDone}
+	switch {
+	case kc == nil:
+		log.Info("titler: no Kubernetes API, this replica titles", "agent", t.Agent)
+		svc.SetLeader(true)
+	case cfg.Pod.Name == "":
+		log.Info("titler: no pod name (KAGENT_PWA_POD_NAME), this replica titles without a lease", "agent", t.Agent)
+		svc.SetLeader(true)
+	default:
+		el := &leader.Elector{API: kc, Namespace: cfg.Namespace, Name: t.LeaseName,
+			Identity: cfg.Pod.Name, IP: cfg.Pod.IP, OnChange: svc.SetLeader, Logger: log}
+		srv.TitleLeader = el
+		elDone := make(chan struct{})
+		go func() { defer close(elDone); el.Run(ctx) }()
+		done = append(done, elDone)
+		log.Info("titler: electing the titling replica", "lease", t.LeaseName, "pod", cfg.Pod.Name, "agent", t.Agent)
+	}
+	return done, nil
 }

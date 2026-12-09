@@ -21,9 +21,12 @@ const check = (ok, what, detail) => {
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {})
 const errors = []
 const watch = (page) => {
-  // The connection-banner checks cut the network off on purpose.
+  // The connection-banner checks cut the network off on purpose. The title routes answer 409 (underway), 429 and
+  // 503 (ask again later) as part of their protocol, which Chromium logs as failed loads.
   const expected = /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/
-  page.on('console', (m) => m.type() === 'error' && !expected.test(m.text()) && errors.push(m.text()))
+  const titleRoute = /\/api\/v1\/(chats\/[^/]+\/title|titles)(\?|$)/
+  page.on('console', (m) => m.type() === 'error' && !expected.test(m.text())
+    && !(/Failed to load resource/.test(m.text()) && titleRoute.test(m.location().url ?? '')) && errors.push(m.text()))
   page.on('pageerror', (e) => errors.push(String(e)))
 }
 
@@ -250,16 +253,16 @@ try {
   await p.locator('.toolrun').first().waitFor()
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   check(await p.locator('.bubble-agent .md').count() > 0, 'a message streams back an answer with its tool calls')
-  p.off('request', sniffDeadline)
-  check(deadlines.stream.length > 0 && deadlines.stream.every((t) => t === 'none') && deadlines.unary.length > 0 && deadlines.unary.every((t) => t === '30000m'),
-    "a turn's stream has no deadline; single calls keep 30 s", () => JSON.stringify(deadlines))
   const chatTitle = p.locator('.chat-title .row-name')
   await chatTitle.getByText('How are the pods in kagent', { exact: true }).waitFor({ timeout: 10000 })
   check(true, "a finished turn titles the chat (the titler's reply without its label and quotes)")
   // After a reload the titler's sends still get new message ids. kagent answers a messageId the chat already
   // holds with that old turn, and a per-page counter (msg-1, msg-2...) once put another chat's title here.
-  await p.reload()
+  await p.reload() // reading the chat back is single calls
   await msg.fill('Which node runs the controller?')
+  p.off('request', sniffDeadline)
+  check(deadlines.stream.length > 0 && deadlines.stream.every((t) => t === 'none') && deadlines.unary.length > 0 && deadlines.unary.every((t) => t === '30000m'),
+    "a turn's stream has no deadline; single calls keep 30 s", () => JSON.stringify(deadlines))
   await p.getByRole('button', { name: 'Send' }).click()
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   const retitled = await chatTitle.getByText('Which node runs the controller', { exact: true })
@@ -297,6 +300,33 @@ try {
   await p.getByRole('button', { name: /^Rename chat Any warnings/ }).click()
   await chatTitle.getByText('My own name', { exact: true }).waitFor({ timeout: 5000 })
   check(true, 'tapping the title renames the chat (spaces tidied for kagent)')
+  // The server does the titling: asking twice at once answers 202 then 409 (underway), the status route reports
+  // the result, a chat already titled for its latest turn answers 200, another user's (or no) chat 404.
+  const titling = await p.evaluate(async (id) => {
+    const h = { Authorization: `Bearer ${JSON.parse(localStorage.getItem('kagent-pwa.auth')).token}` }
+    const post = (chat) => fetch(`/api/v1/chats/${chat}/title`, { method: 'POST', headers: h }).then((r) => r.status)
+    const codes = (await Promise.all([post(id), post(id)])).sort()
+    let st
+    for (let i = 0; i < 50; i++) {
+      st = (await (await fetch(`/api/v1/titles?chat=${id}`, { headers: h })).json())[id]
+      if (st.state !== 'queued' && st.state !== 'running') break
+      await new Promise((r) => setTimeout(r, 200))
+    }
+    const again = await post(id)
+    const missing = await post('0190f000-0000-7000-8000-000000000000')
+    const stats = await (await fetch('/api/v1/titler/stats', { headers: h })).json()
+    return { codes, st, again, missing, stats }
+  }, new URL(p.url()).pathname.split('/').pop())
+  check(titling.codes.join() === '202,409', 'asking for a title twice at once: queued, then 409 underway', () => JSON.stringify(titling.codes))
+  check(titling.st?.state === 'done' && titling.st.name === 'Any warnings in kagent' && titling.again === 200 && titling.missing === 404,
+    'the status route reports the title; asking again answers 200 (current); an unknown chat 404', () => JSON.stringify(titling))
+  check(titling.stats.leader === true && titling.stats.totals?.titled >= 3 && titling.stats.titlerChats?.current === 1,
+    'the titler stats count the titles and the one titler chat in use', () => JSON.stringify(titling.stats))
+  const leases = await (await fetch(FAKE + '/fake/leases')).json()
+  check(leases.length === 1 && leases[0].spec.holderIdentity === 'kagent-pwa-dev' && leases[0].metadata.annotations?.['kagent-pwa/pod-ip'] === '10.0.0.1',
+    'the titling replica holds the Lease (MicroTime renewals accepted), naming its pod IP', () => JSON.stringify(leases))
+  await p.reload()
+  await chatTitle.getByText('Any warnings in kagent', { exact: true }).waitFor({ timeout: 5000 })
   const run2 = p.locator('.toolrun').last()
   const done = await run2.locator('.toolrun-line').first().innerText()
   const colors = await run2.evaluate((el) => ({

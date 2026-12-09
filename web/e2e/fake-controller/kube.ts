@@ -6,8 +6,11 @@
  *   GET  /api/v1/namespaces/{ns}/secrets/{name}
  *   POST /api/v1/namespaces/{ns}/secrets
  *   PUT  /api/v1/namespaces/{ns}/secrets/{name}                                 (resourceVersion checked)
+ *   GET, POST, PUT .../apis/coordination.k8s.io/v1/namespaces/{ns}/leases[/{name}]  (the titling election;
+ *        acquireTime/renewTime must be MicroTime, exactly as the API server parses them)
  *
- * Test hook: GET /fake/secrets → every Secret with its data decoded, so a test can see what was written.
+ * Test hooks: GET /fake/secrets → every Secret with its data decoded, so a test can see what was written;
+ * GET /fake/leases → every Lease.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { refKey, state } from "./data";
@@ -27,6 +30,13 @@ export function resetKube(): void {
   secrets.clear();
 }
 
+// Leases are not reset with the demo data: the server's election holds one for its whole run.
+const leases = new Map<string, Secret & { spec?: Record<string, unknown> }>();
+// metav1.MicroTime: RFC 3339 with exactly six fractional digits; anything else is a 400 from the API server.
+const MICRO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}(Z|[+-]\d\d:\d\d)$/;
+const badTime = (spec: Record<string, unknown> = {}) =>
+  ["acquireTime", "renewTime"].find((k) => spec[k] != null && !MICRO.test(String(spec[k])));
+
 function send(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { "content-type": "application/json" });
   res.end(JSON.stringify(body));
@@ -44,6 +54,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
 
 const POLICY = /^\/apis\/api\.kagent\.dev\/v1alpha3\/namespaces\/([^/]+)\/egresspolicies\/([^/]+)$/;
 const SECRETS = /^\/api\/v1\/namespaces\/([^/]+)\/secrets(?:\/([^/]+))?$/;
+const LEASES = /^\/apis\/coordination\.k8s\.io\/v1\/namespaces\/([^/]+)\/leases(?:\/([^/]+))?$/;
 
 /** Handles a Kubernetes API path; false when the path is not one. */
 export function handleKube(req: IncomingMessage, res: ServerResponse, path: string): boolean {
@@ -54,7 +65,39 @@ export function handleKube(req: IncomingMessage, res: ServerResponse, path: stri
     })));
     return true;
   }
-  let m = POLICY.exec(path);
+  if (path === "/fake/leases" && req.method === "GET") {
+    send(res, 200, [...leases.values()]);
+    return true;
+  }
+  let m = LEASES.exec(path);
+  if (m) {
+    const ns = decodeURIComponent(m[1]);
+    const name = m[2] ? decodeURIComponent(m[2]) : undefined;
+    void (async () => {
+      if (req.method === "GET" && name) {
+        const l = leases.get(`${ns}/${name}`);
+        return l ? send(res, 200, l) : status(res, 404, "NotFound", `leases.coordination.k8s.io "${name}" not found`);
+      }
+      const l = (await body(req)) as Secret & { spec?: Record<string, unknown> };
+      const bad = badTime(l.spec);
+      if (bad) return status(res, 400, "BadRequest", `spec.${bad}: not a MicroTime: ${String(l.spec?.[bad])}`);
+      const k = `${ns}/${l.metadata.name}`;
+      if (req.method === "POST" && !name) {
+        if (leases.has(k)) return status(res, 409, "AlreadyExists", `leases.coordination.k8s.io "${l.metadata.name}" already exists`);
+      } else if (req.method === "PUT" && name === l.metadata.name) {
+        const cur = leases.get(k);
+        if (!cur) return status(res, 404, "NotFound", `leases.coordination.k8s.io "${name}" not found`);
+        if (l.metadata.resourceVersion !== cur.metadata.resourceVersion) return status(res, 409, "Conflict", "the object has been modified");
+      } else {
+        return status(res, 405, "MethodNotAllowed", `${req.method} ${path}`);
+      }
+      l.metadata.resourceVersion = String(++rv);
+      leases.set(k, l);
+      return send(res, req.method === "POST" ? 201 : 200, l);
+    })();
+    return true;
+  }
+  m = POLICY.exec(path);
   if (m && req.method === "GET") {
     const p = state.egressPolicies.get(refKey(decodeURIComponent(m[1]), decodeURIComponent(m[2])));
     if (!p) status(res, 404, "NotFound", `egresspolicies.api.kagent.dev "${m[2]}" not found`);

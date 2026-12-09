@@ -50,10 +50,57 @@ var (
 		Namespace: namespace, Subsystem: "auth", Name: "local_logins_total",
 		Help: "Username and password sign-ins, by result (ok, failed, throttled).",
 	}, []string{"result"})
+
+	// Chat titles (internal/titler). Only the leader replica works titles; the others forward requests.
+	TitlerRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "requests_total",
+		Help: "Requests to title a chat, by answer (queued, underway, current, too_many, not_found, " +
+			"not_titleable, forwarded, no_leader, unavailable).",
+	}, []string{"result"})
+	TitlerJobs = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "jobs_total",
+		Help: "Title jobs finished, by outcome (titled, unchanged, failed, dropped).",
+	}, []string{"outcome"})
+	TitlerJobDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "job_duration_seconds",
+		Help:    "Time a title job ran (not counting its wait in the queue).",
+		Buckets: []float64{.5, 1, 2, 3, 5, 8, 13, 20, 30, 60, 120, 180},
+	})
+	TitlerRunning = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "running",
+		Help: "Titler turns running now, all users together (at most titler.maxConcurrent).",
+	})
+	TitlerQueueDepth = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "queue_depth",
+		Help: "Title requests waiting in a user's queue, by the user's kagent user id. A user's series goes " +
+			"away when their queue is empty.",
+	}, []string{"user"})
+	TitlerQueued = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "queued",
+		Help: "Title requests waiting, all users together.",
+	})
+	TitlerChatsRotated = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "chats_rotated_total",
+		Help: "Titler chats retired after titler.rotateAfter turns (a new one took over).",
+	})
+	TitlerChatsDeleted = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "chats_deleted_total",
+		Help: "Old or failed titler chats deleted by cleanup.",
+	})
+	TitlerGCRuns = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "titler", Name: "gc_runs_total",
+		Help: "Titler chat cleanups of one user, by result (ok, error).",
+	}, []string{"result"})
+	Leader = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Name: "leader",
+		Help: "1 while this replica holds the titler Lease (and works chat titles), else 0.",
+	})
 )
 
 func init() {
 	Registry.MustRegister(HTTPRequests, HTTPDuration, HTTPInFlight, AuthenticatedRequests, GRPCCalls, LoginAttempts, EgressSecretWrites,
+		TitlerRequests, TitlerJobs, TitlerJobDuration, TitlerRunning, TitlerQueueDepth, TitlerQueued,
+		TitlerChatsRotated, TitlerChatsDeleted, TitlerGCRuns, Leader,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }
 

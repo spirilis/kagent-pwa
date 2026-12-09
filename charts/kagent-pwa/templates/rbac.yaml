@@ -1,7 +1,8 @@
 {{- /*
 Typed-in egress credentials: the app writes the Secret behind an EgressPolicy
 rule itself (the controller's RPCs carry no secret material), and reads the
-policy to make it the Secret's owner. The Role lives in the app's namespace.
+policy to make it the Secret's owner. With titling on, it also holds the Lease
+that elects the titling replica. The Role lives in the app's namespace.
 */ -}}
 {{- if .Values.rbac.create }}
 apiVersion: rbac.authorization.k8s.io/v1
@@ -18,6 +19,17 @@ rules:
   - apiGroups: [api.kagent.dev]
     resources: [egresspolicies]
     verbs: [get]
+  {{- if .Values.titler.enabled }}
+  # Chat titling: one Lease elects the replica that titles. create cannot be
+  # limited to a name; get and update only touch this one Lease.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ include "kagent-pwa.titlerLease" . | quote }}]
+    verbs: [get, update]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

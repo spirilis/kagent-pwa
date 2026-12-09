@@ -37,3 +37,7 @@
 - A2A messageIds must be unique per chat for all time, not per page load: kagent dedupes on them and replays the
   old turn. Never derive ids from in-memory counters; use `randomId()`. When a fake stands in for kagent, make it
   enforce the same idempotency rules, or the tests can't see this class of bug.
+
+- Work that several users, tabs or devices could each start (titling, cleanup of shared resources) belongs in
+  the server, with one place that knows what is underway, not in every browser. The user corrected the
+  browser-side titler design on 2026-12-09.

@@ -61,6 +61,8 @@ export interface Info {
   manualSecrets: boolean
   /** The agent (in namespace) that writes chat titles; empty when titling is off. */
   titlerAgent?: string
+  /** The browser's title polling: interval, and how many requests it may have outstanding. */
+  titler?: { pollMs: number; maxOutstanding: number }
 }
 
 /** Which keys of a policy's <policy>-userui-manual Secret hold a value; values never come back. */

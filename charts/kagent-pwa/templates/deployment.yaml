@@ -56,6 +56,15 @@ spec:
           env:
             - name: KAGENT_PWA_CONFIG
               value: /etc/kagent-pwa/config/config.yaml
+            # The titling replica's Lease names it, and other replicas forward to its IP.
+            - name: KAGENT_PWA_POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: KAGENT_PWA_POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
             {{- with .Values.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

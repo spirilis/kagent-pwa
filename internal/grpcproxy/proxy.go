@@ -11,8 +11,12 @@
 package grpcproxy
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -21,6 +25,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
+	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
 	"github.com/spirilis/kagent-pwa/internal/identity"
 	"github.com/spirilis/kagent-pwa/internal/metrics"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
@@ -92,8 +99,35 @@ func New(target string, assert *upstream.Asserter, authz Authorizer, log *slog.L
 	return p, nil
 }
 
+const listSessions = "/kagent.api.v1.SessionService/ListSessions"
+
+// allCreators reports whether a gRPC-Web ListSessions request asks for every user's chats. A body that does not
+// parse counts as asking: it is refused rather than passed on unread.
+func allCreators(contentType string, body []byte) bool {
+	if strings.HasPrefix(contentType, "application/grpc-web-text") {
+		dec, err := base64.StdEncoding.DecodeString(string(body))
+		if err != nil {
+			return true
+		}
+		body = dec
+	}
+	if len(body) < 5 || body[0]&0x01 != 0 { // flag byte: compressed frames are not sent by the app
+		return len(body) != 0
+	}
+	n := binary.BigEndian.Uint32(body[1:5])
+	if uint64(n) > uint64(len(body)-5) {
+		return true
+	}
+	var req apiv1.ListSessionsRequest
+	if err := proto.Unmarshal(body[5:5+n], &req); err != nil {
+		return true
+	}
+	return req.GetAllCreators()
+}
+
 // gRPC status codes the proxy itself answers with.
 const (
+	codeInvalidArgument  = 3
 	codePermissionDenied = 7
 	codeUnimplemented    = 12
 	codeUnavailable      = 14
@@ -136,6 +170,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
+	if full == listSessions {
+		// all_creators lists every user's chats, names included, and kagent's default authorizer allows it.
+		// Nothing in the app needs it, so no browser may send it.
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			grpcError(w, codeInvalidArgument, "request too large")
+			return
+		}
+		if allCreators(r.Header.Get("Content-Type"), body) {
+			metrics.GRPCCalls.WithLabelValues(full, "denied").Inc()
+			p.log.Info("grpc denied", "user", user.Name, "method", full, "reason", "all_creators")
+			grpcError(w, codePermissionDenied, "listing every user's chats is not allowed")
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
+	}
 	if m.Streaming {
 		// The server's write timeout would cut a long agent turn; the stream ends when the turn does
 		// or the phone disconnects.

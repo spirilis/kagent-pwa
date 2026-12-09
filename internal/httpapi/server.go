@@ -36,6 +36,10 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/api/v1/whoami", Handler: (*Server).whoami},
 	{Method: "GET", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).getEgressSecret},
 	{Method: "PUT", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).putEgressSecret},
+	// Chat titles: worked by one replica (the titler Lease); the others forward these three to it.
+	{Method: "POST", Pattern: "/api/v1/chats/{id}/title", Handler: titleRoute((*Server).requestTitle)},
+	{Method: "GET", Pattern: "/api/v1/titles", Handler: titleRoute((*Server).titleStatus)},
+	{Method: "GET", Pattern: "/api/v1/titler/stats", Handler: titleRoute((*Server).titlerStats)},
 }
 
 // Server holds the dependencies handlers need.
@@ -48,6 +52,14 @@ type Server struct {
 	Namespace string
 	// TitlerAgent is the agent in Namespace that writes chat titles; empty turns titling off.
 	TitlerAgent string
+	// Titler works title requests (nil: titling off). TitleLeader says whether this replica does (nil: it
+	// does); ForwardPort is the API port a non-leader forwards title requests to on the leader's pod IP.
+	Titler      Titler
+	TitleLeader LeaderInfo
+	ForwardPort string
+	// TitlerPollMs and TitlerMaxOutstanding tell the browser how often to poll and how many requests to keep
+	// open (titler.pollIntervalMs, titler.maxQueuedPerUser).
+	TitlerPollMs, TitlerMaxOutstanding int
 	// Secrets writes typed-in egress credentials; nil when there is no Kubernetes API.
 	Secrets *manualsecret.Store
 	// Authz is the RBAC hook (allow-all today), shared with the gRPC-Web proxy.
@@ -121,10 +133,14 @@ func routeLabel(r *http.Request) string {
 }
 
 func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"service": "kagent-pwa", "version": s.Version, "auth": s.Auth.Info(),
 		"namespace": s.Namespace, "manualSecrets": s.Secrets != nil, "titlerAgent": s.TitlerAgent,
-	})
+	}
+	if s.TitlerAgent != "" && s.Titler != nil {
+		out["titler"] = map[string]int{"pollMs": s.TitlerPollMs, "maxOutstanding": s.TitlerMaxOutstanding}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) { s.Auth.Login(w, r) }
@@ -143,8 +159,10 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
+func writeJSON(w http.ResponseWriter, code int, v any) { writeTyped(w, code, "application/json", v) }
+
+func writeTyped(w http.ResponseWriter, code int, contentType string, v any) {
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)

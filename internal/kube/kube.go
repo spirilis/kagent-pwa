@@ -39,6 +39,10 @@ const (
 // ErrNotFound is a 404 from the API server.
 var ErrNotFound = errors.New("kube: not found")
 
+// ErrConflict is a write that lost to a concurrent one (HTTP 409: resourceVersion mismatch, or create of an
+// object that exists).
+var ErrConflict = errors.New("kube: conflict")
+
 // Client calls the API server.
 type Client struct {
 	base      string
@@ -109,7 +113,7 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Is(target error) bool {
-	return target == ErrNotFound && e.Code == http.StatusNotFound
+	return (target == ErrNotFound && e.Code == http.StatusNotFound) || (target == ErrConflict && e.Code == http.StatusConflict)
 }
 
 func (c *Client) do(ctx context.Context, method, path, contentType string, in, out any) error {
@@ -218,4 +222,50 @@ func (c *Client) ReplaceSecret(ctx context.Context, s *Secret) error {
 
 func secretPath(namespace, name string) string {
 	return "/api/v1/namespaces/" + url.PathEscape(namespace) + "/secrets/" + url.PathEscape(name)
+}
+
+// Lease is a coordination.k8s.io/v1 Lease, as leader election uses it.
+type Lease struct {
+	APIVersion string     `json:"apiVersion,omitempty"`
+	Kind       string     `json:"kind,omitempty"`
+	Metadata   ObjectMeta `json:"metadata"`
+	Spec       LeaseSpec  `json:"spec"`
+}
+
+// LeaseSpec is the holder and its timing. Times are RFC 3339 with microseconds (MicroTime).
+type LeaseSpec struct {
+	HolderIdentity       *string `json:"holderIdentity,omitempty"`
+	LeaseDurationSeconds *int32  `json:"leaseDurationSeconds,omitempty"`
+	AcquireTime          *string `json:"acquireTime,omitempty"`
+	RenewTime            *string `json:"renewTime,omitempty"`
+	LeaseTransitions     *int32  `json:"leaseTransitions,omitempty"`
+}
+
+// GetLease reads a Lease.
+func (c *Client) GetLease(ctx context.Context, namespace, name string) (*Lease, error) {
+	var l Lease
+	if err := c.do(ctx, http.MethodGet, leasePath(namespace, name), "", nil, &l); err != nil {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// CreateLease creates l; ErrConflict when another replica created it first.
+func (c *Client) CreateLease(ctx context.Context, l *Lease) (*Lease, error) {
+	l.APIVersion, l.Kind = "coordination.k8s.io/v1", "Lease"
+	var out Lease
+	err := c.do(ctx, http.MethodPost, "/apis/coordination.k8s.io/v1/namespaces/"+url.PathEscape(l.Metadata.Namespace)+"/leases", "application/json", l, &out)
+	return &out, err
+}
+
+// ReplaceLease writes l whole, guarded by its resourceVersion (ErrConflict when it moved).
+func (c *Client) ReplaceLease(ctx context.Context, l *Lease) (*Lease, error) {
+	l.APIVersion, l.Kind = "coordination.k8s.io/v1", "Lease"
+	var out Lease
+	err := c.do(ctx, http.MethodPut, leasePath(l.Metadata.Namespace, l.Metadata.Name), "application/json", l, &out)
+	return &out, err
+}
+
+func leasePath(namespace, name string) string {
+	return "/apis/coordination.k8s.io/v1/namespaces/" + url.PathEscape(namespace) + "/leases/" + url.PathEscape(name)
 }

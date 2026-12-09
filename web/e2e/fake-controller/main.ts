@@ -1,7 +1,8 @@
 /**
  * A fake kagent controller for hermetic browser tests of the PWA.
  *
- * Serves gRPC-Web (binary protobuf, HTTP/1.1) at POST /api/<pkg>.<Service>/<Method>,
+ * Serves gRPC-Web (binary protobuf, HTTP/1.1) at POST /api/<pkg>.<Service>/<Method>, and native gRPC
+ * (cleartext HTTP/2, the kagent-pwa server's own titling calls) at /<pkg>.<Service>/<Method>, both on one port
  * like `kagent-controller:8083`, with in-memory demo data reset on start.
  *
  *   npx tsx e2e/fake-controller/main.ts        (from web/; env FAKE_LISTEN=127.0.0.1:18083)
@@ -12,6 +13,8 @@
  *   GET  /fake/secrets        → Secrets written through the fake Kubernetes API (see kube.ts)
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createH2Server } from "node:http2";
+import { createServer as createNetServer, type Socket } from "node:net";
 import type { ConnectRouter } from "@connectrpc/connect";
 import { connectNodeAdapter } from "@connectrpc/connect-node";
 import { A2AService } from "../../src/gen/a2a_pb";
@@ -64,6 +67,9 @@ const rpc = connectNodeAdapter({
   requestGate,
 });
 
+// Native gRPC, as the controller serves it beside gRPC-Web (h2c with prior knowledge, no /api prefix).
+const grpc = connectNodeAdapter({ routes, grpcWeb: false, grpc: true, connect: false, requestGate });
+
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
@@ -92,9 +98,26 @@ const host = colon > 0 ? listen.slice(0, colon) : "127.0.0.1";
 const port = Number(colon >= 0 ? listen.slice(colon + 1) : listen);
 
 reset();
-const server = createServer(handle);
+const http1 = createServer(handle);
+const h2 = createH2Server((req, res) => {
+  const started = Date.now();
+  res.on("finish", () => {
+    if (!process.env.FAKE_QUIET) console.log(`grpc ${req.url} ${Date.now() - started}ms`);
+  });
+  grpc(req, res);
+});
+// One port for both: a connection that opens with the HTTP/2 preface goes to the h2c server.
+const PREFACE = "PRI * HTTP/2.0";
+const server = createNetServer((socket: Socket) => {
+  socket.once("readable", () => {
+    const head: Buffer | null = socket.read(PREFACE.length) ?? socket.read();
+    if (!head) return socket.destroy();
+    socket.unshift(head);
+    (head.toString("latin1") === PREFACE ? h2 : http1).emit("connection", socket);
+  });
+});
 server.listen(port, host, () => {
-  console.log(`fake kagent controller listening on http://${host}:${port} (gRPC-Web under /api)`);
+  console.log(`fake kagent controller listening on http://${host}:${port} (gRPC-Web under /api, native gRPC over h2c)`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

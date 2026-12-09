@@ -512,3 +512,45 @@ after each turn); hide the titler agent in the app unless a Me option (off by de
   (titler chat busy) and the backfill gave up until the list changed.
 - Open (offered, not started): on a busy titler chat, wait for its turn to end and send again; one label for an
   untitled chat ("New chat" in the chat header vs "Untitled chat" in lists).
+
+## Round 12 — titling moves into the Go server (2026-12-09), 0.1.12
+Plan: ~/.claude/plans/to-be-clear-frontend-serene-stardust-of-21bc7f14-19c7-5385-99b1-4a48d8bc601b.md (approved).
+Per-user titler chats driven by the server as the owner; one Lease elects the titling replica (others forward);
+in-memory FIFO per user, ≤5 queued/running per user (429), ≤10 turns at once; browser asks and polls in the
+background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSessions all_creators.
+- [x] Go stubs via `make sync` into internal/gen; internal/controller (per-user client, fail closed)
+- [x] Check blocking SendMessage and the task-row format (no live-DB fixture: Go tests build kagent-shaped tasks; the smoke covers the real path)
+- [x] internal/titler: prompt/clean ports, jobs, queues, caps, rotation, GC, stats + tests
+- [x] internal/kube Lease + ErrConflict; internal/leader + tests; config; main wiring
+- [x] httpapi: POST /chats/{id}/title, GET /titles, GET /titler/stats, forwarding + tests; info.titler
+- [x] grpcproxy: refuse ListSessions all_creators + test
+- [x] metrics: titler_* incl. running and queue_depth{user}, leader
+- [x] Browser: thin titler.ts with background poller; delete titleText.ts and titles.check.ts
+- [x] Fake controller: native gRPC over h2c; smoke updates (409, stats, console filter)
+- [x] Chart: titler values, env, POD_NAME/POD_IP, lease RBAC, PodMonitor (off); lint/template
+- [x] make test, make ui-test; bump 0.1.12; stop at ready to deploy
+
+### Review (Round 12)
+- Go: `internal/controller` (grpc-go as one user, refuses an empty identity), `internal/titler` (queues, caps,
+  rotation, GC, stats; ports of the prompt and title cleaning), `internal/leader` (Lease, released on SIGTERM),
+  title routes with leader forwarding (one hop, IP literals only), metrics. Wired in main: without a Kubernetes
+  API or a pod name the replica titles alone.
+- Security: everything keyed by (controller user id, chat); the owner check (GetSession as the caller) comes
+  before any job or cache lookup; the proxy now refuses `ListSessions{allCreators}` (PERMISSION_DENIED), which
+  had let any signed-in browser list every user's chats.
+- Browser: `titler.ts` is a fire-and-forget POST plus a background setTimeout poller (pollMs from /info, paused
+  while hidden, 3-min give-up). `titleText.ts` and `titles.check.ts` are gone (Go tests now).
+- Fake controller serves native gRPC over h2c on the same port (preface sniffing). Smoke: 202 then 409 on a
+  double ask, status done, 200 current, 404 unknown, stats; the stream-deadline check now sees unary calls from
+  the reload (the browser no longer makes titler gRPC calls during a turn).
+- Chart 0.1.12: titler values, POD_NAME/POD_IP, lease RBAC (create; get/update on the one name), PodMonitor off
+  by default. `helm lint`, `helm template` (linode values; PodMonitor on) and the Go loader on the rendered
+  config all good.
+- Review follow-ups: the fake kube API now serves Leases (strict MicroTime, resourceVersion) and `make dev`/
+  `ui-test` set a pod name and IP, so the smoke runs the production Lease path (and checks the holder). That
+  exposed a startup window (no leader for ~5 s) where a list's title request got 503 and waited for the next
+  view: the browser now retries 429/503 itself after Retry-After (3 times). maxQueuedPerUser is capped at 20
+  (the status route's limit); a follower never reports a loopback/link-local/hostname leader IP (test); a
+  failed kube.New no longer leaks into serve's exit error.
+- Results: `go test -race ./...`, `make test`, `make ui-test`, arm64/amd64 cross builds all pass.
+- Ready to deploy (not deployed).

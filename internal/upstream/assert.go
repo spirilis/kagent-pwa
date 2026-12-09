@@ -131,17 +131,25 @@ func (a *Asserter) UserIDFrom(u identity.User) (value, claim string) {
 
 // Apply sets the identity headers on h. Callers strip any client-supplied identity headers first.
 func (a *Asserter) Apply(h http.Header, u identity.User) error {
-	switch a.Mode {
-	case ModeInsecure:
-		h.Set("X-User-Id", a.UserID(u))
-	default:
-		tok, err := a.token(u)
-		if err != nil {
-			return err
-		}
-		h.Set("Authorization", "Bearer "+tok)
+	k, v, err := a.Header(u)
+	if err != nil {
+		return err
 	}
+	h.Set(k, v)
 	return nil
+}
+
+// Header is the one identity header for u (name and value): X-User-Id in insecure mode, else Authorization with
+// a fresh JWT. The server's own gRPC calls send it as metadata.
+func (a *Asserter) Header(u identity.User) (string, string, error) {
+	if a.Mode == ModeInsecure {
+		return "X-User-Id", a.UserID(u), nil
+	}
+	tok, err := a.token(u)
+	if err != nil {
+		return "", "", err
+	}
+	return "Authorization", "Bearer " + tok, nil
 }
 
 func (a *Asserter) token(u identity.User) (string, error) {

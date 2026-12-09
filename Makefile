@@ -5,7 +5,7 @@ TMP := .tmp
 SMOKE_USER := smoke
 SMOKE_PASS := smoke-test-password-0123
 
-.PHONY: ui build test vet sync fake dev phone ui-test
+.PHONY: ui build test vet sync sync-go fake dev phone ui-test
 
 ui:
 	npm --prefix web ci && npm --prefix web run build
@@ -16,7 +16,6 @@ build: ui
 test:
 	go test ./...
 	npm --prefix web run -s egress:check
-	npm --prefix web run -s titles:check
 
 vet:
 	go vet ./...
@@ -24,6 +23,10 @@ vet:
 # Re-vendor kagent's generated clients and conversation layer (KAGENT_SRC defaults to ../kagent/kagent).
 sync:
 	python3 -I scripts/sync-kagent.py $(if $(KAGENT_SRC),--src $(KAGENT_SRC))
+
+# Just the Go stubs (internal/gen), from the kagent commit web/src/kagent/SOURCE already names.
+sync-go:
+	python3 -I scripts/sync-kagent.py --go-only $(if $(KAGENT_SRC),--src $(KAGENT_SRC))
 
 $(TMP)/users: kagent-pwa
 	mkdir -p $(TMP)
@@ -40,7 +43,7 @@ FAKE = setsid sh -c 'cd web && FAKE_LISTEN=127.0.0.1:$(FAKE_PORT) exec npx tsx e
 DEV_ENV = KAGENT_PWA_CONTROLLER_URL=http://127.0.0.1:$(FAKE_PORT) KAGENT_PWA_KUBE_URL=http://127.0.0.1:$(FAKE_PORT) \
   KAGENT_PWA_USER_ID_CLAIM=email KAGENT_PWA_LOCAL_USERS_FILE=$(TMP)/users \
   KAGENT_PWA_LISTEN=127.0.0.1:$(APP_PORT) KAGENT_PWA_METRICS_LISTEN=127.0.0.1:$(METRICS_PORT) \
-  KAGENT_PWA_TITLER_AGENT=chat-titler
+  KAGENT_PWA_TITLER_AGENT=chat-titler KAGENT_PWA_POD_NAME=kagent-pwa-dev KAGENT_PWA_POD_IP=10.0.0.1
 ui-test: APP_PORT = 28080
 ui-test: FAKE_PORT = 28083
 ui-test: METRICS_PORT = 29090

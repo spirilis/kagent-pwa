@@ -162,6 +162,10 @@ KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 {{- default (printf "%s-titler" (include "kagent-pwa.fullname" .)) .Values.titler.agentName -}}
 {{- end }}
 
+{{- define "kagent-pwa.titlerLease" -}}
+{{- default (printf "%s-titler" (include "kagent-pwa.fullname" .)) .Values.titler.leaseName -}}
+{{- end }}
+
 {{- define "kagent-pwa.config" -}}
 {{- $sd := include "kagent-pwa.secretDir" . -}}
 {{- $c := dict "listen" ":8080" "metricsListen" ":9090" "namespace" (include "kagent-pwa.appNamespace" .) -}}
@@ -203,7 +207,8 @@ KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 {{- end -}}
 {{- if $auth }}{{ $_ := set $c "auth" $auth }}{{ end -}}
 {{- if .Values.titler.enabled -}}
-{{- $_ := set $c "titler" (dict "agent" (include "kagent-pwa.titlerAgent" .)) -}}
+{{- $t := .Values.titler -}}
+{{- $_ := set $c "titler" (dict "agent" (include "kagent-pwa.titlerAgent" .) "maxConcurrent" (int $t.maxConcurrent) "maxQueuedPerUser" (int $t.maxQueuedPerUser) "pollIntervalMs" (int $t.pollIntervalMs) "rotateAfter" (int $t.rotateAfter) "keepRetired" (int $t.keepRetired) "gcInterval" (toString $t.gcInterval) "leaseName" (include "kagent-pwa.titlerLease" .)) -}}
 {{- end -}}
 {{- toYaml $c -}}
 {{- end }}

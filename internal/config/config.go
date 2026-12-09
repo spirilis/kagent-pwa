@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,12 +27,28 @@ type Config struct {
 	Namespace string `yaml:"namespace"`
 	Kube      Kube   `yaml:"kube"`
 	Titler    Titler `yaml:"titler"`
+	Pod       Pod    `yaml:"pod"`
 }
 
-// Titler names the agent that writes chat titles. The browser sends it the last exchanges of a chat and saves
-// its reply as the chat's name (SessionService/UpdateSessionName). Empty Agent turns titling off.
+// Pod is this replica, from the downward API: the leader names itself in the titler Lease by Name and
+// other replicas forward title requests to its IP.
+type Pod struct {
+	Name string `yaml:"name"`
+	IP   string `yaml:"ip"`
+}
+
+// Titler names the agent that writes chat titles and how the server runs it. The browser asks the server to
+// title a chat; the server (one replica, elected by Lease) sends the titler agent the chat's last exchanges in the
+// user's own titler chat and saves the reply as the chat's name. Empty Agent turns titling off.
 type Titler struct {
-	Agent string `yaml:"agent"` // an Agent in Namespace
+	Agent            string        `yaml:"agent"`            // an Agent in Namespace
+	MaxConcurrent    int           `yaml:"maxConcurrent"`    // titler turns running at once, all users (default 10)
+	MaxQueuedPerUser int           `yaml:"maxQueuedPerUser"` // a user's queued or running requests (default 5)
+	PollIntervalMs   int           `yaml:"pollIntervalMs"`   // the browser's status poll, 500-60000 (default 2000)
+	RotateAfter      int           `yaml:"rotateAfter"`      // turns in one titler chat before a new one (default 10)
+	KeepRetired      int           `yaml:"keepRetired"`      // full titler chats kept per user (default 1)
+	GCInterval       time.Duration `yaml:"gcInterval"`       // titler chat cleanup (default 10m)
+	LeaseName        string        `yaml:"leaseName"`        // the Lease electing the titling replica (default kagent-pwa-titler)
 }
 
 // Kube is the Kubernetes API, used only to write the Secrets behind typed-in egress credentials. Empty:
@@ -111,6 +128,35 @@ func Load(path string) (*Config, error) {
 	env("NAMESPACE", &c.Namespace)
 	env("KUBE_URL", &c.Kube.URL)
 	env("TITLER_AGENT", &c.Titler.Agent)
+	env("TITLER_LEASE_NAME", &c.Titler.LeaseName)
+	env("POD_NAME", &c.Pod.Name)
+	env("POD_IP", &c.Pod.IP)
+	var bad error
+	envInt := func(key string, dst *int) {
+		if v := os.Getenv("KAGENT_PWA_" + key); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				bad = fmt.Errorf("KAGENT_PWA_%s: %q is not a number", key, v)
+				return
+			}
+			*dst = n
+		}
+	}
+	envInt("TITLER_MAX_CONCURRENT", &c.Titler.MaxConcurrent)
+	envInt("TITLER_MAX_QUEUED_PER_USER", &c.Titler.MaxQueuedPerUser)
+	envInt("TITLER_POLL_INTERVAL_MS", &c.Titler.PollIntervalMs)
+	envInt("TITLER_ROTATE_AFTER", &c.Titler.RotateAfter)
+	envInt("TITLER_KEEP_RETIRED", &c.Titler.KeepRetired)
+	if v := os.Getenv("KAGENT_PWA_TITLER_GC_INTERVAL"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			bad = fmt.Errorf("KAGENT_PWA_TITLER_GC_INTERVAL: %w", err)
+		}
+		c.Titler.GCInterval = d
+	}
+	if bad != nil {
+		return nil, bad
+	}
 	if os.Getenv("KAGENT_PWA_DEV_NO_AUTH") == "true" {
 		c.Auth.DevNoAuth = true
 	}
@@ -123,5 +169,39 @@ func Load(path string) (*Config, error) {
 	if c.Controller.Identity.Mode == "" {
 		c.Controller.Identity.Mode = "trusted-proxy"
 	}
+	if err := c.Titler.defaults(); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// defaults fills unset titler settings and checks the rest.
+func (t *Titler) defaults() error {
+	def := func(v *int, d int) {
+		if *v == 0 {
+			*v = d
+		}
+	}
+	def(&t.MaxConcurrent, 10)
+	def(&t.MaxQueuedPerUser, 5)
+	def(&t.PollIntervalMs, 2000)
+	def(&t.RotateAfter, 10)
+	def(&t.KeepRetired, 1)
+	if t.GCInterval == 0 {
+		t.GCInterval = 10 * time.Minute
+	}
+	if t.LeaseName == "" {
+		t.LeaseName = "kagent-pwa-titler"
+	}
+	switch {
+	case t.MaxConcurrent < 1, t.MaxQueuedPerUser < 1, t.RotateAfter < 1, t.KeepRetired < 0:
+		return fmt.Errorf("titler: maxConcurrent, maxQueuedPerUser and rotateAfter must be at least 1, keepRetired at least 0")
+	case t.MaxQueuedPerUser > 20:
+		return fmt.Errorf("titler.maxQueuedPerUser must be at most 20 (the browser checks on at most 20 chats per poll)")
+	case t.PollIntervalMs < 500 || t.PollIntervalMs > 60000:
+		return fmt.Errorf("titler.pollIntervalMs must be 500-60000, not %d", t.PollIntervalMs)
+	case t.GCInterval < time.Minute:
+		return fmt.Errorf("titler.gcInterval must be at least 1m, not %s", t.GCInterval)
+	}
+	return nil
 }
