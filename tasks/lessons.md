@@ -41,3 +41,12 @@
 - Work that several users, tabs or devices could each start (titling, cleanup of shared resources) belongs in
   the server, with one place that knows what is underway, not in every browser. The user corrected the
   browser-side titler design on 2026-12-09.
+
+## Porting a reader: copy its joins exactly, and test the stored shape the real system writes (2026-12-09)
+The Go port of the A2A transcript joined text parts with "\n"; the TS original (`textOf`) joins with "".
+kagent stores a streamed reply as one artifact holding a text part per piece, so live titles were cut to their
+first piece ("S", "N"). The fake always finished a stream with a full-text replacement (one part), so no test
+saw the multi-part shape.
+- When porting parsing code, diff every join/split/trim against the original line by line.
+- Make the fake produce each shape the real system is known to store (here: pieces with and without the final
+  replacement), and keep a unit test with the awkward shape.

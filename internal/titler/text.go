@@ -85,13 +85,13 @@ func ReplyText(tasks ...*a2apb.Task) string {
 }
 
 func partsText(parts []*a2apb.Part) string {
-	var b []string
+	// Concatenated, not one per line: a streamed reply is stored as many text parts, each a piece of the
+	// text (as the vendored client's textOf reads them).
+	var b strings.Builder
 	for _, p := range parts {
-		if t := p.GetText(); t != "" {
-			b = append(b, t)
-		}
+		b.WriteString(p.GetText())
 	}
-	return strings.TrimSpace(strings.Join(b, "\n"))
+	return strings.TrimSpace(b.String())
 }
 
 func cut(s string, n int) string {

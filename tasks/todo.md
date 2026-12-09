@@ -554,3 +554,10 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
   failed kube.New no longer leaks into serve's exit error.
 - Results: `go test -race ./...`, `make test`, `make ui-test`, arm64/amd64 cross builds all pass.
 - Ready to deploy (not deployed).
+
+## Round 13 — titles cut to one letter (2026-12-09), 0.1.13
+- [x] Cause: `partsText` joined text parts with "\n" (TS `textOf` joins with ""); kagent stores a streamed reply
+  as many text parts, so CleanTitle kept the first piece ("S", "N").
+- [x] Fix: concatenate parts. Unit test with a chunked artifact. The fake titler now stores its reply in pieces
+  (no final full-text frame); the smoke fails with the old join and passes with the fix.
+- [x] make test, make ui-test pass. Ready to deploy (not deployed).

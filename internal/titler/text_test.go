@@ -91,4 +91,14 @@ func TestReplyText(t *testing.T) {
 	if got := ReplyText(art); got != "Cluster review" {
 		t.Errorf("artifact reply = %q", got)
 	}
+	// kagent stores a streamed reply as one artifact of many text parts, each a piece of the text. Joined with
+	// newlines, the title was cut to its first piece ("S").
+	var parts []*a2apb.Part
+	for _, p := range []string{"S", "ummarize ", "the ", "Tuesday ", "cluster ", "review"} {
+		parts = append(parts, &a2apb.Part{Content: &a2apb.Part_Text{Text: p}})
+	}
+	chunked := &a2apb.Task{Artifacts: []*a2apb.Artifact{{ArtifactId: "a", Parts: parts}}}
+	if got := CleanTitle(ReplyText(chunked)); got != "Summarize the Tuesday cluster review" {
+		t.Errorf("chunked reply = %q", got)
+	}
 }

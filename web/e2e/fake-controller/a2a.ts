@@ -293,14 +293,17 @@ class Emitter {
     this.task();
   }
 
-  async stream(text: string): Promise<void> {
+  /** Streams text in pieces. whole: the last frame repeats the full text (append=false), so the stored
+   * artifact holds one part; without it the stored artifact keeps one text part per piece, as kagent stored
+   * the titler's replies live (a reader must concatenate the parts, not put each on its own line). */
+  async stream(text: string, whole = true): Promise<void> {
     const id = uuidv7();
     const pieces = chunks(text);
     for (let i = 0; i < pieces.length; i += 1) {
-      this.artifact(artifact([textPart(pieces[i])], Date.now(), id), i > 0, false);
+      this.artifact(artifact([textPart(pieces[i])], Date.now(), id), i > 0, !whole && i === pieces.length - 1);
       await this.pause(DELAY.chunk);
     }
-    this.artifact(artifact([textPart(text)], Date.now(), id), false, true);
+    if (whole) this.artifact(artifact([textPart(text)], Date.now(), id), false, true);
   }
 }
 
@@ -320,7 +323,7 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
   if (agent?.metadata.name === TITLER_AGENT) {
     await out.pause(DELAY.working);
     out.status(status(TaskState.WORKING));
-    await out.stream(titleFor(prompt));
+    await out.stream(titleFor(prompt), false);
     out.finish(status(TaskState.COMPLETED));
     return;
   }
