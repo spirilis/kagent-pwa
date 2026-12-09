@@ -1,7 +1,7 @@
-// Chat lists shared by the agent page, the recent list and the chat itself (which swipes through the same list
-// in the same order).
+// Chat lists shared by the agent page, the recent list and the chat itself (which swipes through the list it was
+// opened from, in the same order).
 import { useQuery } from '@tanstack/react-query'
-import { errorText } from '../../api'
+import { errorText, useAppNamespace } from '../../api'
 import { Trash } from '../../components/Icons'
 import { useShell } from '../../components/Layout'
 import { A2AService } from '../../gen/a2a_pb'
@@ -9,6 +9,8 @@ import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_p
 import { useWrite } from '../../hooks'
 import { tsDate } from '../../kagentApi'
 import { rpc } from '../../rpc'
+import { stored } from '../../stored'
+import { useHiddenAgent } from './titler'
 
 /** A chat with the time it was last used (ms): its newest turn, or when the session last changed. */
 export type Chat = Session & { lastActive: number }
@@ -59,11 +61,37 @@ export async function listChats(of: { agent: { namespace: string; name: string }
 
 /** One agent's chats, in the order its page lists them. `fresh` re-reads them each time a list page opens, so
  * a chat just used moves to the top. */
-export function useAgentSessions(namespace: string, name: string, fresh = false) {
+export function useAgentSessions(namespace: string, name: string, fresh = false, enabled = true) {
   return useQuery({
     queryKey: ['sessions', namespace, name],
     queryFn: () => listChats({ agent: { namespace, name } }),
     refetchOnMount: fresh ? 'always' : true,
+    enabled,
+  })
+}
+
+/** How many chats Recent lists (and a chat opened from it swipes through): set on Me, kept in this browser. */
+export const RECENT_CHOICES = [3, 5, 10, 20, 50] as const
+export const RECENT_DEFAULT = 20
+const recentLimit = stored('kagent-pwa.recentLimit', RECENT_DEFAULT, (raw) => {
+  const n = Number(raw)
+  return raw !== null && (RECENT_CHOICES as readonly number[]).includes(n) ? n : RECENT_DEFAULT
+})
+export const setRecentLimit = recentLimit.set
+export const useRecentLimit = recentLimit.use
+
+/** The caller's most recently used chats in the app's namespace, with every agent but the hidden titler. The
+ * limit applies in `select`, so changing it reads nothing again. `fresh` as for useAgentSessions. */
+export function useRecentChats(fresh = false, enabled = true) {
+  const ns = useAppNamespace()
+  const hidden = useHiddenAgent()
+  const limit = useRecentLimit()
+  return useQuery({
+    queryKey: ['sessions', 'recent', ns],
+    queryFn: () => listChats({ namespace: ns }),
+    select: (all) => all.filter((s) => s.agent?.ref?.name !== hidden).slice(0, limit),
+    refetchOnMount: fresh ? 'always' : true,
+    enabled,
   })
 }
 

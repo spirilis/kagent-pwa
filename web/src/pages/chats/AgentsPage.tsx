@@ -8,7 +8,7 @@ import { SwipeRow } from '../../components/SwipeRow'
 import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { isReady, relTime, unwrap, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
-import { DeleteChatButton, listChats } from './sessions'
+import { DeleteChatButton, useRecentChats } from './sessions'
 import { useBackfillTitles, useHiddenAgent } from './titler'
 
 /** The agents in the app's namespace, without the titler agent unless Me shows it. */
@@ -29,14 +29,7 @@ export const agentDescription = (a: AgentCR) => a.spec.template.inline?.descript
 
 export function AgentsPage() {
   const agents = useAgents()
-  const ns = useAppNamespace()
-  const hidden = useHiddenAgent()
-  const recent = useQuery({
-    queryKey: ['sessions', 'recent', ns],
-    queryFn: () => listChats({ namespace: ns }),
-    select: (all) => all.filter((s) => s.agent?.ref?.name !== hidden).slice(0, 5),
-    refetchOnMount: 'always',
-  })
+  const recent = useRecentChats(true)
   useBackfillTitles(recent.data)
   return (
     <>
@@ -50,7 +43,7 @@ export function AgentsPage() {
               const ref = s.agent?.ref
               return (
                 <SwipeRow key={s.id} id={`recent-${s.id}`} actions={<DeleteChatButton id={s.id} name={s.name} />}>
-                  <Link className="row" to={`/chats/${ref?.namespace}/${ref?.name}/${s.id}`} draggable={false}>
+                  <Link className="row" to={`/chats/${ref?.namespace}/${ref?.name}/${s.id}?from=recent`} draggable={false}>
                     <div className="row-body">
                       <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
                       <span className="row-meta one-line">{ref?.name} · {relTime(new Date(s.lastActive))}</span>

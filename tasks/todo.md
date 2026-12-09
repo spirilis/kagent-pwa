@@ -561,3 +561,15 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 - [x] Fix: concatenate parts. Unit test with a chunked artifact. The fake titler now stores its reply in pieces
   (no final full-text frame); the smoke fails with the old join and passes with the fix.
 - [x] make test, make ui-test pass. Deployed to linode (cb6af86); user confirmed titles look right.
+
+## Round 14 — swipe through Recent (2026-12-09), 0.1.14
+- [x] A chat opened from Recent swiped through its agent's chats and Back went to the agent. Recent links now
+  carry `?from=recent` (as runs carry `?schedule=`); the chat swipes through Recent, across agents (each sibling
+  carries its own path), shows its place in Recent, and Back goes to Chats.
+- [x] One `useRecentChats` hook for the list and the chat, so "N of M" matches the list; the limit applies in
+  `select` (changing it reads nothing again). Only the list the chat came from is queried.
+- [x] Me: "Recent chats" (3, 5, 10, 20, 50; default 20), kept in localStorage. `stored()` helper, which the
+  show-titler switch now uses too. Recent on Chats shows up to that many (was 5).
+- [x] Smoke: 2nd Recent chat is "2 of 3", swipe left opens the release-notes chat with `?from=recent`, swipe
+  right returns, Back lands on Chats; limit 3 on Me lists 3, still after a reload.
+- [x] make test, make ui-test pass. Chart 0.1.14.

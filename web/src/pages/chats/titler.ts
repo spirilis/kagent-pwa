@@ -8,9 +8,10 @@
 // outside React, paused while the tab is hidden) checks the outstanding requests every info.titler.pollMs. When a
 // title lands, the cached chat lists and chat are updated in place, so only the title text re-renders.
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useAppNamespace, useInfo } from '../../api'
 import { authorizedFetch } from '../../auth'
+import { stored } from '../../stored'
 import type { Session } from '../../gen/kagent/api/v1/sessions_pb'
 import type { Chat } from './sessions'
 
@@ -167,40 +168,9 @@ export function useBackfillTitles(chats: Chat[] | undefined) {
 // Showing the titler agent (off by default, per device)
 // ---------------------------------------------------------------------------
 
-const SHOW_KEY = 'kagent-pwa.showTitler'
-const listeners = new Set<() => void>()
-let showMemory = false
-
-function getShowTitler(): boolean {
-  try {
-    return localStorage.getItem(SHOW_KEY) === 'true'
-  } catch {
-    return showMemory
-  }
-}
-
-export function setShowTitler(on: boolean): void {
-  showMemory = on
-  try {
-    if (on) localStorage.setItem(SHOW_KEY, 'true')
-    else localStorage.removeItem(SHOW_KEY)
-  } catch {
-    // not remembered
-  }
-  listeners.forEach((l) => l())
-}
-
-function subscribe(on: () => void) {
-  listeners.add(on)
-  const onStorage = (e: StorageEvent) => { if (e.key === SHOW_KEY || e.key === null) on() }
-  window.addEventListener('storage', onStorage)
-  return () => {
-    listeners.delete(on)
-    window.removeEventListener('storage', onStorage)
-  }
-}
-
-export const useShowTitler = () => useSyncExternalStore(subscribe, getShowTitler)
+const showTitler = stored('kagent-pwa.showTitler', false, (raw) => raw === 'true')
+export const setShowTitler = showTitler.set
+export const useShowTitler = showTitler.use
 
 /** The titler agent's name while it is hidden from the lists (the default), else undefined. */
 export function useHiddenAgent(): string | undefined {

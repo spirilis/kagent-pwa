@@ -4,7 +4,9 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
 **Chats** and **Schedules**; the ☰ menu holds the rest:
 
 - **Chats**: chat with your agents, with streamed answers, tool calls, tool approvals and questions from the agent.
-  Swipe left or right to step through an agent's chats, or through a schedule's runs.
+  Swipe left or right to step through the list you opened the chat from: an agent's chats, Recent (every agent's,
+  most recently used first) or a schedule's runs. How many chats Recent holds (20 by default) is set on Me and
+  kept in the browser.
 - **Schedules**: pause, run now, and edit the prompt and the timing.
 - **Tools**: RemoteMCPServers, and binding them to agents and agent templates.
 - **Egress**: EgressPolicies, including credentials typed straight into the form (see below).

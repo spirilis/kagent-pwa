@@ -1,7 +1,8 @@
 // A chat, full screen on phones: the transcript, then any question the agent is waiting on (tool approval or
 // ask-user), then the composer pinned to the bottom (above the keyboard: index.html asks for
 // interactive-widget=resizes-content). The conversation logic is kagent's own (vendored useConversation).
-// Swipe left/right for the agent's next/previous chat (or, opened from a schedule, its next/previous run).
+// Swipe left/right for the next/previous chat of the list it was opened from: the agent's chats, Recent (?from=recent)
+// or a schedule's runs (?schedule=).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText } from '../../api'
@@ -17,7 +18,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
 import { rpc } from '../../rpc'
 import { useExecutions } from '../schedules/schedules'
-import { useAgentSessions, type Chat } from './sessions'
+import { useAgentSessions, useRecentChats, type Chat } from './sessions'
 import { useTitler } from './titler'
 import { layoutTranscript, tally, type ToolCall } from './toolActivity'
 
@@ -31,19 +32,30 @@ export function ChatPage() {
 // cards hold text and controls.
 const NO_SWIPE = '.md-pre, .md-scroll, .tool pre, pre.data, input, textarea, select, button, .composer'
 
-/** The chats a swipe moves through: the agent's list, or (opened from a schedule) that schedule's runs. */
-function useSiblings(ns: string, agent: string, session: string, schedule: string | null) {
-  const sessions = useAgentSessions(ns, agent)
-  const execs = useExecutions(schedule ?? '', !!schedule)
-  const ids = schedule
-    ? [...new Set((execs.data ?? []).map((e) => e.sessionId).filter(Boolean))]
-    : (sessions.data ?? []).map((s) => s.id)
-  const i = ids.indexOf(session)
+/** Where a chat was opened from, kept in its URL so a swipe or a reload stays there: a schedule's runs, Recent
+ * (every agent's chats), or by default the agent's own list. */
+type Origin = { schedule: string } | 'recent' | 'agent'
+
+/** The chats a swipe moves through, in the order of the list the chat was opened from, each with its page. */
+function useSiblings(ns: string, agent: string, session: string, from: Origin) {
+  const sessions = useAgentSessions(ns, agent, false, from === 'agent')
+  const recent = useRecentChats(false, from === 'recent')
+  const execs = useExecutions(typeof from === 'object' ? from.schedule : '', typeof from === 'object')
+  const here = (id: string) => `/chats/${ns}/${agent}/${id}`
+  const paths = typeof from === 'object'
+    ? [...new Set((execs.data ?? []).map((e) => e.sessionId).filter(Boolean))].map((id) => ({ id, path: here(id) }))
+    : from === 'recent'
+      ? (recent.data ?? []).flatMap((s) => {
+          const ref = s.agent?.ref
+          return ref ? [{ id: s.id, path: `/chats/${ref.namespace}/${ref.name}/${s.id}` }] : []
+        })
+      : (sessions.data ?? []).map((s) => ({ id: s.id, path: here(s.id) }))
+  const i = paths.findIndex((p) => p.id === session)
   return {
     index: i,
-    total: i < 0 ? 0 : ids.length,
-    prev: i > 0 ? ids[i - 1] : undefined,
-    next: i >= 0 && i < ids.length - 1 ? ids[i + 1] : undefined,
+    total: i < 0 ? 0 : paths.length,
+    prev: i > 0 ? paths[i - 1].path : undefined,
+    next: i >= 0 && i < paths.length - 1 ? paths[i + 1].path : undefined,
   }
 }
 
@@ -51,6 +63,7 @@ function ChatView() {
   const { ns = '', agent = '', session = '' } = useParams()
   const [params] = useSearchParams()
   const schedule = params.get('schedule')
+  const from: Origin = schedule ? { schedule } : params.get('from') === 'recent' ? 'recent' : 'agent'
   const navigate = useNavigate()
   const location = useLocation()
   const conv = useConversation({ id: session, agent: `${ns}/${agent}` })
@@ -68,7 +81,7 @@ function ChatView() {
   const liveAt = turnLive && lastTools > lastUser ? lastTools : -1
   const end = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLDivElement>(null)
-  const sib = useSiblings(ns, agent, session, schedule)
+  const sib = useSiblings(ns, agent, session, from)
   const entered = (location.state as { enter?: 'next' | 'prev' } | null)?.enter
   const { toast } = useShell()
   const qc = useQueryClient()
@@ -120,7 +133,7 @@ function ChatView() {
       const far = Math.abs(d) > Math.max(80, w * 0.3)
       const flick = Math.abs(d) > 40 && Math.abs(v) > 0.5 && Math.sign(v) === Math.sign(d)
       if (!to || !(far || flick)) return move(0, !reducedMotion())
-      const go = () => navigate(`/chats/${ns}/${agent}/${to}${location.search}`, {
+      const go = () => navigate(`${to}${location.search}`, {
         replace: true, state: { enter: d < 0 ? 'next' : 'prev' },
       })
       if (reducedMotion()) return go()
@@ -152,6 +165,8 @@ function ChatView() {
       <header className="topbar chat-top">
         {schedule ? (
           <Link className="icon-btn" to={`/schedules/${schedule}`} aria-label="Back to the schedule"><Back /></Link>
+        ) : from === 'recent' ? (
+          <Link className="icon-btn" to="/chats" aria-label="Back to recent chats"><Back /></Link>
         ) : (
           <Link className="icon-btn" to={`/chats/${ns}/${agent}`} aria-label={`Back to ${agent}`}><Back /></Link>
         )}
