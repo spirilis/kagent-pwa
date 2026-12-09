@@ -560,4 +560,4 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
   as many text parts, so CleanTitle kept the first piece ("S", "N").
 - [x] Fix: concatenate parts. Unit test with a chunked artifact. The fake titler now stores its reply in pieces
   (no final full-text frame); the smoke fails with the old join and passes with the fix.
-- [x] make test, make ui-test pass. Ready to deploy (not deployed).
+- [x] make test, make ui-test pass. Deployed to linode (cb6af86); user confirmed titles look right.
