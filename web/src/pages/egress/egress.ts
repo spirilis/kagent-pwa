@@ -71,7 +71,7 @@ export interface PolicyDraft {
 let nextId = 1
 
 export const emptyRule = (manual = false): RuleDraft => ({
-  id: nextId++, header: 'Authorization', prefix: 'Bearer ', credential: manual ? 'manual' : 'secret',
+  id: nextId++, header: '', prefix: '', credential: manual ? 'manual' : 'secret',
   secretName: '', secretKey: '', value: '', storedKey: '', audiences: '', expiration: '',
 })
 export const emptyDestination = (): DestinationDraft => ({ id: nextId++, origin: 'https://', rules: [] })

@@ -10,7 +10,8 @@
     "fake": "tsx e2e/fake-controller/main.ts",
     "egress:check": "tsx e2e/egress-keys.check.ts",
     "fake:selftest": "tsx e2e/fake-controller/selftest.ts",
-    "fake:typecheck": "tsc --noEmit -p e2e/fake-controller/tsconfig.json"
+    "fake:typecheck": "tsc --noEmit -p e2e/fake-controller/tsconfig.json",
+    "titles:check": "tsx e2e/titles.check.ts"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",

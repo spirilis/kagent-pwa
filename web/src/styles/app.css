@@ -136,6 +136,9 @@ button { cursor: pointer; }
 .field label, .label { font-size: 13px; font-weight: 600; color: var(--text-2); }
 .input { height: 44px; padding: 0 12px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); font-size: 16px; width: 100%; }
 .input::placeholder { color: var(--muted); }
+/* A rule's Header and Prefix start empty; their placeholders (Authorization, Bearer) are hints, not values, and
+   step aside as soon as the field is focused. */
+.te-rule .input:focus::placeholder { color: transparent; }
 .input:hover { border-color: var(--focus); }
 .input:focus { border-color: var(--primary-text); outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 25%, transparent); }
 .check { display: flex; align-items: center; gap: 10px; font-size: 15px; min-height: 44px; }
@@ -250,8 +253,8 @@ select.input { appearance: auto; }
 .shell.immersive .main { padding-bottom: 0; }
 .chat { display: flex; flex-direction: column; min-height: 100dvh; overflow-x: clip; }
 .chat-top { border-bottom: 1.5px solid var(--rule); gap: 6px; }
-.chat-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.chat-pos { flex: none; padding: 2px 8px; border-radius: 10px; background: var(--nav-active-bg); color: var(--primary-text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chat-title { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chat-pos, .page-pos { flex: none; padding: 2px 8px; border-radius: 10px; background: var(--nav-active-bg); color: var(--primary-text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .transcript { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 12px 12px 16px; touch-action: pan-y pinch-zoom; }
 @media (prefers-reduced-motion: no-preference) {
   .transcript.enter-next { animation: chat-in-next .2s ease-out; }
@@ -343,3 +346,29 @@ select.input { appearance: auto; }
 .te-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .te-dot-slot { flex: none; width: 16px; }
 .te-header .check, .te-header .check span { font-family: var(--sans); font-size: 15px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text); }
+/* A page that swipes left/right to its neighbours (Pager): an agent, a schedule, a tool server, a policy. It fills
+   the screen down to the bottom bar, so the blank space under short content swipes too. */
+.pager { touch-action: pan-y pinch-zoom; }
+.main:has(> .pager) { display: flex; flex-direction: column; min-height: 100dvh; }
+.main:has(> .pager) > .pager { flex: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .pager.enter-next { animation: chat-in-next .2s ease-out; }
+  .pager.enter-prev { animation: chat-in-prev .2s ease-out; }
+}
+/* A run of tool activity (ChatPage ToolActivity): one bordered line that updates in place, tap for the calls. */
+.toolrun { align-self: flex-start; max-width: 88%; min-width: 0; border: 2px solid var(--edge); border-radius: 14px; background: var(--surface); font-size: 14px; }
+.toolrun > summary { list-style: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; color: var(--text-2); }
+.toolrun > summary::-webkit-details-marker { display: none; }
+.toolrun > summary::after { content: '›'; display: inline-block; margin-left: auto; padding-left: 6px; color: var(--muted); font-size: 18px; line-height: 1; transition: transform .15s; }
+.toolrun[open] > summary::after { transform: rotate(90deg); }
+.toolrun-line { min-width: 0; overflow-wrap: anywhere; }
+.toolrun-what { font-weight: 500; }
+.toolrun-ok { color: var(--success-text); font-weight: 600; white-space: nowrap; }
+.toolrun-bad { color: var(--danger-text); font-weight: 600; white-space: nowrap; }
+.toolrun-ok svg, .toolrun-bad svg { width: 14px; height: 14px; vertical-align: -2px; }
+.toolrun-mark { flex: none; display: inline-flex; color: var(--muted); }
+.toolrun-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--rule); border-top-color: var(--primary-text); animation: net-spin .8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .toolrun-spin { animation: none; border-color: var(--primary-text); } }
+.toolrun-list { list-style: none; margin: 0; padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
+.toolrun-list .tool summary { font-weight: 600; }
+.tool pre.tool-result { border-top: 1.5px solid var(--rule); }

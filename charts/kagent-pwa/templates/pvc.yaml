@@ -1,4 +1,4 @@
-{{- if and .Values.persistence.enabled (include "kagent-pwa.boltStore" .) (not .Values.persistence.existingClaim) }}
+{{- if and .Values.persistence.enabled (include "kagent-pwa.oauthDataDir" .) (not .Values.persistence.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

@@ -46,6 +46,8 @@ type Server struct {
 	Asserter *upstream.Asserter // shows the user how the controller will see them
 	// Namespace is the one namespace the UI works in.
 	Namespace string
+	// TitlerAgent is the agent in Namespace that writes chat titles; empty turns titling off.
+	TitlerAgent string
 	// Secrets writes typed-in egress credentials; nil when there is no Kubernetes API.
 	Secrets *manualsecret.Store
 	// Authz is the RBAC hook (allow-all today), shared with the gRPC-Web proxy.
@@ -121,7 +123,7 @@ func routeLabel(r *http.Request) string {
 func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"service": "kagent-pwa", "version": s.Version, "auth": s.Auth.Info(),
-		"namespace": s.Namespace, "manualSecrets": s.Secrets != nil,
+		"namespace": s.Namespace, "manualSecrets": s.Secrets != nil, "titlerAgent": s.TitlerAgent,
 	})
 }
 

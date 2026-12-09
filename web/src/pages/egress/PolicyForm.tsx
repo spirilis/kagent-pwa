@@ -109,7 +109,7 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, onChange, o
         </div>
         <div className="field">
           <label htmlFor={id('p')}>Prefix</label>
-          <input id={id('p')} className="input mono" autoCapitalize="none" spellCheck={false} placeholder="(none)"
+          <input id={id('p')} className="input mono" autoCapitalize="none" spellCheck={false} placeholder="Bearer"
             value={rule.prefix} onChange={(e) => onChange({ prefix: e.target.value })} />
         </div>
       </div>

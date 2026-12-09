@@ -9,3 +9,26 @@
   wrong. Make failing checks print what they saw, so one run is enough.
 - **A list in the CRD means test the list.** A feature that maps "each rule" to something needs a test with
   several rules and several destinations, including two that collide.
+- **A chart with a database owns the database.** Don't hand the user setup.sql and a `kubectl create secret` with
+  passwords to invent: the chart makes the CNPG Cluster, random passwords kept with `lookup`, the DSNs, and a
+  per-revision Job that runs the setup on every install/upgrade. Manual DSNs are the opt-out, not the default.
+- **Never diff or print a rendered or live manifest without stripping Secret objects first.** `helm get
+  manifest` includes Secret data; a raw `diff live.yaml local.yaml` printed live DB passwords. Drop `kind: Secret`
+  documents (e.g. yq/python filter) before comparing, then compare those separately by key name only.
+
+- Before building on a kagent field's meaning (e.g. Session.updatedAt = "last used"), find every place the
+  controller writes it, and check that the fake controller writes it the same way. 0.1.3 sorted by updatedAt:
+  the fake changed it on every turn, kagent does not, so the test passed and the phone did not.
+
+- **Dry-run a chart change the way Helm applies it: server-side.** `kubectl apply --dry-run=server` (client-side
+  apply) accepted RollingUpdate→Recreate; Helm 4's server-side apply then failed on the defaulted
+  `rollingUpdate`, which no field manager owns (an explicit `rollingUpdate: null` doesn't help). Use
+  `kubectl apply --server-side --field-manager=helm --force-conflicts --dry-run=server` against the live object.
+
+- **`pkill -f <pattern>` inside a Bash call matches that call's own shell** when the pattern appears in the
+  command line, and kills it before the rest runs (exit 144; an edit chained after it silently never happened).
+  Kill by PID or a pattern that can't match the command itself, and never chain edits after a pkill.
+- **A raw A2A stream is not the app's view of a reply.** The gateway can end a SendStreamingMessage early and
+  sends the answer as appended artifact chunks; read the stored task (ListTasks with artifacts) or go through
+  the vendored conversation client before judging what an agent answered.
+

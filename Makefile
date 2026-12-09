@@ -5,7 +5,7 @@ TMP := .tmp
 SMOKE_USER := smoke
 SMOKE_PASS := smoke-test-password-0123
 
-.PHONY: ui build test vet sync fake dev phone ui-test test-postgres
+.PHONY: ui build test vet sync fake dev phone ui-test
 
 ui:
 	npm --prefix web ci && npm --prefix web run build
@@ -16,30 +16,10 @@ build: ui
 test:
 	go test ./...
 	npm --prefix web run -s egress:check
+	npm --prefix web run -s titles:check
 
 vet:
 	go vet ./...
-
-# The PostgreSQL OAuth store's tests against a throwaway postgres:17 on :$(PG_PORT). deploy/postgres/setup.sql makes
-# the roles and the schema, as on a real cluster, and the tests connect as its unprivileged logins: the owner
-# migrates, the read/write login does the rest. -p 1: the packages share the one schema.
-PG_IMAGE := postgres:17-alpine
-PG_PORT = 25432
-PG_URL = postgres://$(1):$(2)@127.0.0.1:$(PG_PORT)/postgres?sslmode=disable
-test-postgres:
-	cid=$$(docker run -d --rm -e POSTGRES_PASSWORD=admin-test -p 127.0.0.1:$(PG_PORT):5432 $(PG_IMAGE)) || exit 1; \
-	  trap 'docker stop $$cid >/dev/null' EXIT INT TERM; \
-	  for i in $$(seq 60); do docker exec $$cid pg_isready -q -h 127.0.0.1 -U postgres && break; \
-	    [ $$i = 60 ] && { echo "postgres did not start"; exit 1; }; sleep 0.5; done; \
-	  docker exec -i $$cid psql -q -U postgres --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction \
-	    --set=kagent_pwa_schema=kagent_pwa \
-	    --set=kagent_pwa_owner_role=kagent_pwa_owner --set=kagent_pwa_owner_user=kagent_pwa_owner_user \
-	    --set=kagent_pwa_owner_password=owner-test \
-	    --set=kagent_pwa_readwrite_role=kagent_pwa_readwrite --set=kagent_pwa_readwrite_user=kagent_pwa_readwrite_user \
-	    --set=kagent_pwa_readwrite_password=readwrite-test --file=- < deploy/postgres/setup.sql || exit 1; \
-	  KAGENT_PWA_TEST_POSTGRES='$(call PG_URL,kagent_pwa_readwrite_user,readwrite-test)' \
-	  KAGENT_PWA_TEST_POSTGRES_OWNER='$(call PG_URL,kagent_pwa_owner_user,owner-test)' \
-	    go test -count=1 -p 1 $(TEST_FLAGS) ./internal/oauthstore/... ./internal/authn/...
 
 # Re-vendor kagent's generated clients and conversation layer (KAGENT_SRC defaults to ../kagent/kagent).
 sync:
@@ -59,7 +39,8 @@ METRICS_PORT = 19090
 FAKE = setsid sh -c 'cd web && FAKE_LISTEN=127.0.0.1:$(FAKE_PORT) exec npx tsx e2e/fake-controller/main.ts'
 DEV_ENV = KAGENT_PWA_CONTROLLER_URL=http://127.0.0.1:$(FAKE_PORT) KAGENT_PWA_KUBE_URL=http://127.0.0.1:$(FAKE_PORT) \
   KAGENT_PWA_USER_ID_CLAIM=email KAGENT_PWA_LOCAL_USERS_FILE=$(TMP)/users \
-  KAGENT_PWA_LISTEN=127.0.0.1:$(APP_PORT) KAGENT_PWA_METRICS_LISTEN=127.0.0.1:$(METRICS_PORT)
+  KAGENT_PWA_LISTEN=127.0.0.1:$(APP_PORT) KAGENT_PWA_METRICS_LISTEN=127.0.0.1:$(METRICS_PORT) \
+  KAGENT_PWA_TITLER_AGENT=chat-titler
 ui-test: APP_PORT = 28080
 ui-test: FAKE_PORT = 28083
 ui-test: METRICS_PORT = 29090

@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText } from '../../api'
-import { Back, Check, Cross, Mic, Send, Stop } from '../../components/Icons'
+import { Back, Check, Cross, Mic, Send, Stop, ToolIcon } from '../../components/Icons'
 import { Markdown } from '../../components/Markdown'
 import { useShell } from '../../components/Layout'
 import { reducedMotion, useSwipe } from '../../components/useSwipe'
@@ -13,11 +13,13 @@ import { useConversation } from '../../kagent/hooks/useConversation'
 import type { PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
 import type { ConversationMessage, ConversationPart } from '../../kagent/conversation/types'
 import { useDictation, withSpoken } from '../../kagent/useDictation'
-import { useQuery } from '@tanstack/react-query'
-import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
 import { rpc } from '../../rpc'
 import { useExecutions } from '../schedules/schedules'
-import { useAgentSessions } from './sessions'
+import { useAgentSessions, type Chat } from './sessions'
+import { useTitler } from './titler'
+import { layoutTranscript, tally, type ToolCall } from './toolActivity'
 
 export function ChatPage() {
   // A fresh conversation (and composer) per chat: swiping to the next one remounts.
@@ -57,10 +59,44 @@ function ChatView() {
     queryFn: async () => (await rpc(SessionService).getSession({ sessionId: session })).session,
   })
   const busy = conv.phase === 'streaming'
+  // The tool block of the turn in progress (after the reader's last message) updates in place; earlier ones
+  // show their summary.
+  const items = layoutTranscript(conv.messages)
+  const turnLive = busy || conv.turnPhase === 'sending' || conv.turnPhase === 'working' || !!conv.pendingQuestion
+  const lastUser = items.findLastIndex((it) => it.kind === 'bubble' && it.message.role === 'user')
+  const lastTools = items.findLastIndex((it) => it.kind === 'tools')
+  const liveAt = turnLive && lastTools > lastUser ? lastTools : -1
   const end = useRef<HTMLDivElement>(null)
   const strip = useRef<HTMLDivElement>(null)
   const sib = useSiblings(ns, agent, session, schedule)
   const entered = (location.state as { enter?: 'next' | 'prev' } | null)?.enter
+  const { toast } = useShell()
+  const qc = useQueryClient()
+
+  // Each finished turn re-titles the chat from its latest exchanges (read back from kagent, so the answer is
+  // the one it stored).
+  const titler = useTitler()
+  const phase = conv.turnPhase
+  const lastPhase = useRef(phase)
+  useEffect(() => {
+    if (phase === 'completed' && lastPhase.current !== 'completed') void titler?.title({ id: session, agent: { namespace: ns, name: agent } })
+    lastPhase.current = phase
+  }, [phase, titler, session, ns, agent])
+
+  // Tap the title to rename the chat. The next finished turn may title it again.
+  const rename = async () => {
+    const typed = window.prompt('Chat name (the next turn may retitle it)', meta.data?.name ?? '')
+    if (typed === null) return
+    // kagent's name pattern: at most 200 characters, no control characters, no space at either end.
+    const name = typed.replace(/\p{Cc}/gu, ' ').replace(/[\s\p{Z}]+/gu, ' ').trim().slice(0, 200).trim()
+    try {
+      await rpc(SessionService).updateSessionName({ sessionId: session, name })
+      qc.setQueryData<Session>(['session', session], (old) => (old ? { ...old, name } : old))
+      qc.setQueriesData<Chat[]>({ queryKey: ['sessions'] }, (old) => old?.map((c) => (c.id === session ? { ...c, name } : c)))
+    } catch (e) {
+      toast(errorText(e))
+    }
+  }
 
   // Swipe left for the next chat, right for the previous one; the transcript follows the finger.
   const move = (x: number, animate: boolean) => {
@@ -119,10 +155,11 @@ function ChatView() {
         ) : (
           <Link className="icon-btn" to={`/chats/${ns}/${agent}`} aria-label={`Back to ${agent}`}><Back /></Link>
         )}
-        <div className="chat-title">
+        <button type="button" className="chat-title" aria-label={`Rename chat ${meta.data?.name || 'New chat'}`}
+          onClick={() => void rename()}>
           <span className="row-name one-line">{meta.data?.name || 'New chat'}</span>
           <span className="row-meta one-line">{agent}</span>
-        </div>
+        </button>
         {sib.total > 1 && (
           <span className="chat-pos">
             <span className="sr-only">{schedule ? 'Run' : 'Chat'} </span>{sib.index + 1} of {sib.total}
@@ -135,8 +172,11 @@ function ChatView() {
         {!conv.isLoadingHistory && conv.messages.length === 0 && !conv.historyError && (
           <p className="hint center">Say something to {agent}.</p>
         )}
-        {conv.messages.map((m) => <Bubble key={m.id} m={m} />)}
-        {conv.turnPhase === 'sending' || conv.turnPhase === 'working' ? (
+        {items.map((it, i) => it.kind === 'bubble'
+          ? <Bubble key={it.key} m={it.message} />
+          : <ToolActivity key={it.key} calls={it.calls} live={i === liveAt}
+              approval={i === liveAt && conv.pendingQuestion?.kind === 'tool_approval'} />)}
+        {(conv.turnPhase === 'sending' || conv.turnPhase === 'working') && liveAt !== items.length - 1 ? (
           <div className="typing" role="status" aria-label="The agent is working"><span /><span /><span /></div>
         ) : null}
         {conv.turnError && (
@@ -166,27 +206,9 @@ function Part({ p, agent }: { p: ConversationPart; agent: boolean }) {
   switch (p.kind) {
     case 'text':
       return agent ? <Markdown text={p.text} /> : <div className="prose">{p.text}</div>
-    case 'data': {
-      if (p.dataKind === 'tool_call') {
-        const name = String(p.data.name ?? 'tool')
-        return (
-          <details className="tool">
-            <summary><span className="tape tape-k">tool</span> {name}</summary>
-            <pre>{JSON.stringify(p.data.args ?? p.data, null, 2)}</pre>
-          </details>
-        )
-      }
-      if (p.dataKind === 'tool_result' || p.dataKind === 'tool_not_run') {
-        return (
-          <details className="tool">
-            <summary><span className={`tape ${p.dataKind === 'tool_not_run' ? 'tape-r' : 'tape-w'}`}>
-              {p.dataKind === 'tool_not_run' ? 'not run' : 'result'}</span> {String(p.data.name ?? '')}</summary>
-            <pre>{JSON.stringify(p.data.response ?? p.data, null, 2)}</pre>
-          </details>
-        )
-      }
+    case 'data':
+      // Tool calls and results are drawn by ToolActivity; anything else structured is shown as it is.
       return <pre className="data">{JSON.stringify(p.data, null, 2)}</pre>
-    }
     case 'tool_approval':
       return (
         <div className="hitl-record">
@@ -207,6 +229,50 @@ function Part({ p, agent }: { p: ConversationPart; agent: boolean }) {
     case 'file':
       return <div className="file mono">📎 {p.name}</div>
   }
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** One run of tool activity as a single bordered block. While its turn runs, the line says what is being
+ * called and updates in place; afterwards it sums up. Counts of finished (green) and failed (red) calls show
+ * only once one has failed. Tap it for each call with its arguments and result. */
+function ToolActivity({ calls, live, approval }: { calls: ToolCall[]; live: boolean; approval: boolean }) {
+  const t = tally(calls, live)
+  const current = t.running.at(-1)
+  const line = !live ? `Used ${plural(t.total, 'tool')}`
+    : approval && current ? `Waiting for approval: ${current.name}`
+    : current ? `Calling ${current.name}…`
+    : `Used ${plural(t.total, 'tool')} so far…`
+  return (
+    <details className={`toolrun${live ? ' live' : ''}`}>
+      <summary aria-label={`Tool activity: ${line}${t.bad ? `, ${t.ok} finished, ${t.bad} failed` : ''}`}>
+        {live ? <span className="toolrun-spin" aria-hidden="true" /> : <span className="toolrun-mark" aria-hidden="true"><ToolIcon size={16} /></span>}
+        <span className="toolrun-line">
+          <span className="toolrun-what">{line}</span>
+          {t.bad > 0 && <> · <span className="toolrun-ok">{t.ok} finished</span> · <span className="toolrun-bad">{t.bad} failed</span></>}
+        </span>
+      </summary>
+      <ul className="toolrun-list" aria-label="Tool calls">
+        {calls.map((c) => {
+          const state = c.status === 'running' && !live ? 'failed' : c.status
+          return (
+            <li key={c.id}>
+              <details className="tool">
+                <summary>
+                  {state === 'running' ? <span className="toolrun-spin" aria-label="Running" />
+                    : state === 'ok' ? <span className="toolrun-ok" aria-label="Finished"><Check /></span>
+                    : <span className="toolrun-bad" aria-label="Failed"><Cross /></span>}
+                  {c.name}
+                </summary>
+                {c.args !== undefined && <pre>{JSON.stringify(c.args, null, 2)}</pre>}
+                {c.result && <pre className="tool-result">{JSON.stringify(c.result.data.response ?? c.result.data, null, 2)}</pre>}
+              </details>
+            </li>
+          )
+        })}
+      </ul>
+    </details>
+  )
 }
 
 type Conv = ReturnType<typeof useConversation>

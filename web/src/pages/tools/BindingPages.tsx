@@ -1,8 +1,11 @@
-// The tool editor for a shared agent template and for an agent with its own (inline) template.
+// The tool editor for a shared agent template and for an agent with its own (inline) template. Each swipes
+// through its own section of the Tools list.
 import { Link, useParams } from 'react-router'
+import { useAppNamespace } from '../../api'
+import { neighbours } from '../../components/Pager'
 import { useAgents } from '../chats/AgentsPage'
 import { BindingsPage } from './BindingsEditor'
-import { updateAgentWith, updateTemplateWith, usesTemplate, useAgent, useTemplate } from './tools'
+import { updateAgentWith, updateTemplateWith, usesTemplate, useAgent, useTemplate, useTemplates } from './tools'
 
 export function TemplateToolsPage() {
   const { ns = '', name = '' } = useParams()
@@ -10,8 +13,11 @@ export function TemplateToolsPage() {
   const agents = useAgents()
   const used = (agents.data ?? []).filter((a) => usesTemplate(a, { namespace: ns, name }))
   const n = used.length
+  const appNs = useAppNamespace()
+  const sib = neighbours((useTemplates().data ?? []).filter((x) => x.metadata.namespace === appNs).map((x) => x.metadata.name), name)
   return (
     <BindingsPage
+      sib={sib} to={(to) => `/tools/templates/${ns}/${to}`} what="Template"
       title={name}
       lede={<>Agent template · {ns}</>}
       warning={agents.data && n > 0 ? `Used by ${n} agent${n === 1 ? '' : 's'} — changes apply to all of them` : undefined}
@@ -39,8 +45,10 @@ export function AgentToolsPage() {
   const { ns = '', name = '' } = useParams()
   const a = useAgent(ns, name)
   const inline = a.data?.spec.template.inline
+  const sib = neighbours((useAgents().data ?? []).filter((x) => x.spec.template.inline).map((x) => x.metadata.name), name)
   return (
     <BindingsPage
+      sib={sib} to={(to) => `/tools/agents/${ns}/${to}`} what="Agent"
       title={name}
       lede={<>Agent · {ns} · <Link className="ul" to={`/chats/${ns}/${name}`}>chat</Link></>}
       warning={a.data && !inline ? `This agent uses the template ${a.data.spec.template.ref?.name ?? ''}; edit its tools there.` : undefined}

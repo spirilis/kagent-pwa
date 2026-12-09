@@ -6,21 +6,22 @@ import { Chevron, StatusDot } from '../../components/Icons'
 import { TopBar } from '../../components/Layout'
 import { SwipeRow } from '../../components/SwipeRow'
 import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
-import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
-import { isReady, relTime, tsDate, unwrap, type AgentCR } from '../../kagentApi'
+import { isReady, relTime, unwrap, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
-import { DeleteChatButton } from './sessions'
+import { DeleteChatButton, listChats } from './sessions'
+import { useBackfillTitles, useHiddenAgent } from './titler'
 
-/** The agents in the app's namespace. */
+/** The agents in the app's namespace, without the titler agent unless Me shows it. */
 export function useAgents() {
   const ns = useAppNamespace()
+  const hidden = useHiddenAgent()
   return useQuery({
     queryKey: ['agents'],
     queryFn: async () => {
       const r = await rpc(AgentService).listAgents({ page: { limit: 100 } })
       return r.agents.map((a) => unwrap<AgentCR>(a.resource)).filter((a): a is AgentCR => !!a)
     },
-    select: (all) => all.filter((a) => a.metadata.namespace === ns),
+    select: (all) => all.filter((a) => a.metadata.namespace === ns && a.metadata.name !== hidden),
   })
 }
 
@@ -29,11 +30,14 @@ export const agentDescription = (a: AgentCR) => a.spec.template.inline?.descript
 export function AgentsPage() {
   const agents = useAgents()
   const ns = useAppNamespace()
+  const hidden = useHiddenAgent()
   const recent = useQuery({
-    queryKey: ['sessions', 'recent'],
-    queryFn: async () => (await rpc(SessionService).listSessions({ page: { limit: 25 } })).sessions,
-    select: (all) => all.filter((s) => s.agent?.ref?.namespace === ns).slice(0, 5),
+    queryKey: ['sessions', 'recent', ns],
+    queryFn: () => listChats({ namespace: ns }),
+    select: (all) => all.filter((s) => s.agent?.ref?.name !== hidden).slice(0, 5),
+    refetchOnMount: 'always',
   })
+  useBackfillTitles(recent.data)
   return (
     <>
       <TopBar />
@@ -49,7 +53,7 @@ export function AgentsPage() {
                   <Link className="row" to={`/chats/${ref?.namespace}/${ref?.name}/${s.id}`} draggable={false}>
                     <div className="row-body">
                       <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
-                      <span className="row-meta one-line">{ref?.name} · {relTime(tsDate(s.updatedAt ?? s.createdAt))}</span>
+                      <span className="row-meta one-line">{ref?.name} · {relTime(new Date(s.lastActive))}</span>
                     </div>
                     <Chevron />
                   </Link>

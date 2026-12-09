@@ -1,18 +1,21 @@
-// One agent's chats: "New chat" is the first row, then the chats (swipe one left to delete it).
+// One agent's chats: "New chat" is the first row, then the chats (swipe one left to delete it). Swipe the page
+// itself (anywhere but a chat row) left/right for the next/previous agent, in the order Chats lists them.
 import { useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText } from '../../api'
 import { Chevron, Plus, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
 import { SwipeRow } from '../../components/SwipeRow'
+import { Pager, PagerPos, neighbours } from '../../components/Pager'
 import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { RuntimeState } from '../../gen/kagent/api/v1/runtime_pb'
 import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
 import { useWrite } from '../../hooks'
-import { isReady, newRequestId, relTime, tsDate, unwrap, type AgentCR } from '../../kagentApi'
+import { isReady, newRequestId, relTime, unwrap, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
-import { agentDescription } from './AgentsPage'
+import { agentDescription, useAgents } from './AgentsPage'
 import { DeleteChatButton, useAgentSessions } from './sessions'
+import { useBackfillTitles } from './titler'
 
 export function useAgent(namespace: string, name: string) {
   return useQuery({
@@ -24,15 +27,20 @@ export function useAgent(namespace: string, name: string) {
 export function AgentChatsPage() {
   const { ns = '', agent = '' } = useParams()
   const navigate = useNavigate()
+  const sib = neighbours((useAgents().data ?? []).map((a) => a.metadata.name), agent)
   const { toast } = useShell()
   const a = useAgent(ns, agent)
-  const sessions = useAgentSessions(ns, agent)
+  const sessions = useAgentSessions(ns, agent, true)
+  useBackfillTitles(sessions.data)
   const create = useWrite(async () =>
     (await rpc(SessionService).createSession({ agent: { namespace: ns, name: agent }, requestId: newRequestId() })).session)
 
   return (
     <>
-      <TopBar back="/chats" backLabel="Chats" />
+      <TopBar back="/chats" backLabel="Chats">
+        <PagerPos sib={sib} what="Agent" />
+      </TopBar>
+      <Pager sib={sib} to={(id) => `/chats/${ns}/${id}`} ignore=".swipe-row, button, input, textarea, select">
       <section className="hero">
         <h1 className="title">{agent}</h1>
         {a.data && agentDescription(a.data) && <p className="lede">{agentDescription(a.data)}</p>}
@@ -55,7 +63,7 @@ export function AgentChatsPage() {
                 {s.state === RuntimeState.FAILED && <StatusDot tone="bad" label="Failed" />}
                 <div className="row-body">
                   <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
-                  <span className="row-meta">{relTime(tsDate(s.updatedAt ?? s.createdAt))}</span>
+                  <span className="row-meta">{relTime(new Date(s.lastActive))}</span>
                 </div>
                 <Chevron />
               </Link>
@@ -64,6 +72,7 @@ export function AgentChatsPage() {
         </ul>
         {sessions.error && <p className="error">{errorText(sessions.error)}</p>}
       </section>
+      </Pager>
     </>
   )
 }

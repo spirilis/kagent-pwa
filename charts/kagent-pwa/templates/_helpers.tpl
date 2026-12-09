@@ -84,23 +84,29 @@ true
 {{- end -}}
 {{- end }}
 
-{{/* True when the OAuth store is PostgreSQL (OAuth on, store postgres). */}}
-{{- define "kagent-pwa.postgresStore" -}}
-{{- if and .Values.oauth.enabled (eq .Values.oauth.store "postgres") -}}
+{{/* True when the OAuth store is generic-go-mcp's file store (OAuth on, store file). */}}
+{{- define "kagent-pwa.fileStore" -}}
+{{- if and .Values.oauth.enabled (eq .Values.oauth.store "file") -}}
 true
 {{- end -}}
 {{- end }}
 
+{{/* The directory the OAuth store lives in, where the oauth-data volume is mounted ("" with OAuth off). */}}
+{{- define "kagent-pwa.oauthDataDir" -}}
+{{- if include "kagent-pwa.boltStore" . -}}
+{{- dir .Values.oauth.bolt.dbPath -}}
+{{- else if include "kagent-pwa.fileStore" . -}}
+{{- dir .Values.oauth.file.dir -}}
+{{- end -}}
+{{- end }}
+
 {{/*
-True when migrations use a separate owner connection. Chart-managed Secret:
-when oauth.postgres.ownerDsn is set. existingSecret: when
-oauth.postgres.ownerRole is set (the Secret must then hold postgres-owner-dsn).
+True when the Deployment must use Recreate: a BoltDB file has one writer, and a
+volume other than ReadWriteMany may not attach to a second node mid-rollout.
 */}}
-{{- define "kagent-pwa.postgresOwner" -}}
-{{- if include "kagent-pwa.postgresStore" . -}}
-{{- if .Values.existingSecret -}}
-{{- if .Values.oauth.postgres.ownerRole }}true{{ end -}}
-{{- else if .Values.oauth.postgres.ownerDsn -}}
+{{- define "kagent-pwa.recreate" -}}
+{{- if and .Values.persistence.enabled (include "kagent-pwa.oauthDataDir" .) -}}
+{{- if or (include "kagent-pwa.boltStore" .) (ne .Values.persistence.accessMode "ReadWriteMany") -}}
 true
 {{- end -}}
 {{- end -}}
@@ -129,10 +135,6 @@ Only the keys of enabled features are included.
 {{- with $p.clientSecret }}{{ $_ := set $d (printf "%s-client-secret" $p.name) (toString .) }}{{ end -}}
 {{- end -}}
 {{- end -}}
-{{- if include "kagent-pwa.postgresStore" . -}}
-{{- with .Values.oauth.postgres.dsn }}{{ $_ := set $d "postgres-dsn" (toString .) }}{{ end -}}
-{{- with .Values.oauth.postgres.ownerDsn }}{{ $_ := set $d "postgres-owner-dsn" (toString .) }}{{ end -}}
-{{- end -}}
 {{- if $d }}{{ toYaml $d }}{{ end -}}
 {{- end }}
 
@@ -156,6 +158,10 @@ true
 config.yaml, built as a dict and emitted with toYaml. The app decodes it with
 KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 */}}
+{{- define "kagent-pwa.titlerAgent" -}}
+{{- default (printf "%s-titler" (include "kagent-pwa.fullname" .)) .Values.titler.agentName -}}
+{{- end }}
+
 {{- define "kagent-pwa.config" -}}
 {{- $sd := include "kagent-pwa.secretDir" . -}}
 {{- $c := dict "listen" ":8080" "metricsListen" ":9090" "namespace" (include "kagent-pwa.appNamespace" .) -}}
@@ -164,6 +170,7 @@ KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 {{- with $idv.userIdClaim }}{{ $_ := set $id "userIdClaim" . }}{{ end -}}
 {{- with $idv.localIssuer }}{{ $_ := set $id "localIssuer" . }}{{ end -}}
 {{- with $idv.audience }}{{ $_ := set $id "audience" . }}{{ end -}}
+{{- with $idv.userIdMap }}{{ $_ := set $id "userIdMap" . }}{{ end -}}
 {{- $_ := set $c "controller" (dict "url" .Values.controller.url "identity" $id) -}}
 {{- if not .Values.rbac.create -}}
 {{- $_ := set $c "kube" (dict "disabled" true) -}}
@@ -189,21 +196,15 @@ KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 {{- with .Values.oauth.access }}{{ $_ := set $o "access" . }}{{ end -}}
 {{- if include "kagent-pwa.boltStore" . -}}
 {{- $_ := set $o "storage" (dict "dbPath" .Values.oauth.bolt.dbPath) -}}
+{{- else if include "kagent-pwa.fileStore" . -}}
+{{- $_ := set $o "storage" (dict "type" "file" "dir" .Values.oauth.file.dir) -}}
 {{- end -}}
 {{- $_ := set $auth "oauth" $o -}}
-{{- if include "kagent-pwa.postgresStore" . -}}
-{{- $pv := .Values.oauth.postgres -}}
-{{- $pg := dict "dsnFile" (printf "%s/postgres-dsn" $sd) -}}
-{{- with $pv.role }}{{ $_ := set $pg "role" . }}{{ end -}}
-{{- with $pv.schema }}{{ $_ := set $pg "schema" . }}{{ end -}}
-{{- if include "kagent-pwa.postgresOwner" . -}}
-{{- $_ := set $pg "ownerDsnFile" (printf "%s/postgres-owner-dsn" $sd) -}}
-{{- with $pv.ownerRole }}{{ $_ := set $pg "ownerRole" . }}{{ end -}}
-{{- end -}}
-{{- $_ := set $auth "oauthStore" (dict "postgres" $pg) -}}
-{{- end -}}
 {{- end -}}
 {{- if $auth }}{{ $_ := set $c "auth" $auth }}{{ end -}}
+{{- if .Values.titler.enabled -}}
+{{- $_ := set $c "titler" (dict "agent" (include "kagent-pwa.titlerAgent" .)) -}}
+{{- end -}}
 {{- toYaml $c -}}
 {{- end }}
 
@@ -212,6 +213,20 @@ Value checks that span several templates. Included from deployment.yaml,
 which always renders, so a bad combination fails every install/template/lint.
 */}}
 {{- define "kagent-pwa.validate" -}}
+{{- if and .Values.controller.identity.userIdMap (ne .Values.controller.identity.mode "insecure") }}
+{{- fail "controller.identity.userIdMap needs controller.identity.mode insecure (a trusted-proxy JWT keeps each user's own identity)" }}
+{{- end }}
+{{- range $user, $id := .Values.controller.identity.userIdMap }}
+{{- if or (not $user) (not $id) (not (kindIs "string" $id)) }}
+{{- fail (printf "controller.identity.userIdMap: %q must map to a non-empty user id string" $user) }}
+{{- end }}
+{{- end }}
+{{- if and .Values.titler.enabled .Values.titler.create (not .Values.titler.harness) }}
+{{- fail "titler.harness must name a kagent Harness when titler.create is true" }}
+{{- end }}
+{{- if and .Values.titler.enabled .Values.titler.create .Values.titler.model.create (not (and .Values.titler.model.apiKeySecret .Values.titler.model.apiKeySecretKey)) }}
+{{- fail "titler.model.create needs titler.model.apiKeySecret and titler.model.apiKeySecretKey" }}
+{{- end }}
 {{- if and (or .Values.ingress.enabled .Values.gateway.enabled) (not .Values.host) }}
 {{- fail "host must be set when ingress.enabled or gateway.enabled is true" }}
 {{- end }}
@@ -231,11 +246,14 @@ which always renders, so a bad combination fails every install/template/lint.
 {{- end }}
 {{- end }}
 {{- if .Values.persistence.enabled }}
-{{- if include "kagent-pwa.multiReplica" . }}
-{{- fail "persistence.enabled needs a single replica (a ReadWriteOnce volume and one BoltDB writer): set replicaCount 1 and autoscaling.enabled false" }}
+{{- if not .Values.oauth.enabled }}
+{{- fail "persistence.enabled keeps the OAuth store; it needs oauth.enabled" }}
 {{- end }}
-{{- if not (include "kagent-pwa.boltStore" .) }}
-{{- fail "persistence.enabled keeps the bolt OAuth store's file; it needs oauth.enabled with oauth.store bolt" }}
+{{- if not (has .Values.persistence.accessMode (list "ReadWriteOnce" "ReadWriteMany" "ReadWriteOncePod")) }}
+{{- fail (printf "persistence.accessMode must be ReadWriteOnce, ReadWriteMany or ReadWriteOncePod, not %q" (toString .Values.persistence.accessMode)) }}
+{{- end }}
+{{- if and (include "kagent-pwa.multiReplica" .) (eq .Values.persistence.accessMode "ReadWriteOncePod") }}
+{{- fail "persistence.accessMode ReadWriteOncePod lets one pod mount the volume: with replicaCount > 1 or autoscaling, use ReadWriteMany (or ReadWriteOnce on a single node)" }}
 {{- end }}
 {{- end }}
 {{- /* Sign-in. */}}
@@ -273,18 +291,18 @@ which always renders, so a bad combination fails every install/template/lint.
 {{- end }}
 {{- end }}
 {{- end }}
-{{- if not (has .Values.oauth.store (list "bolt" "postgres")) }}
-{{- fail (printf "oauth.store must be bolt or postgres, not %q" (toString .Values.oauth.store)) }}
+{{- if not (has .Values.oauth.store (list "bolt" "file")) }}
+{{- fail (printf "oauth.store must be bolt or file, not %q" (toString .Values.oauth.store)) }}
 {{- end }}
 {{- if and (include "kagent-pwa.boltStore" .) (include "kagent-pwa.multiReplica" .) }}
-{{- fail "oauth.store bolt is a file one process opens: with replicaCount > 1 or autoscaling, use oauth.store postgres (or run one replica)" }}
+{{- fail "oauth.store bolt is a file one process opens: with replicaCount > 1 or autoscaling, use oauth.store file with persistence.enabled (or run one replica)" }}
 {{- end }}
-{{- if and (include "kagent-pwa.postgresStore" .) (not .Values.existingSecret) }}
-{{- if not .Values.oauth.postgres.dsn }}
-{{- fail "oauth.store postgres requires a DSN: set oauth.postgres.dsn, or existingSecret with a postgres-dsn key" }}
+{{- if and (include "kagent-pwa.fileStore" .) (include "kagent-pwa.multiReplica" .) (not .Values.persistence.enabled) }}
+{{- fail "oauth.store file with replicaCount > 1 or autoscaling needs persistence.enabled: the replicas share the store only on one volume (without it each pod has its own emptyDir)" }}
 {{- end }}
-{{- if and .Values.oauth.postgres.ownerRole (not .Values.oauth.postgres.ownerDsn) }}
-{{- fail "oauth.postgres.ownerRole requires oauth.postgres.ownerDsn (the owner login that runs migrations)" }}
+{{- if include "kagent-pwa.fileStore" . }}
+{{- if not (and (kindIs "string" .Values.oauth.file.dir) (hasPrefix "/" .Values.oauth.file.dir) (ne (dir .Values.oauth.file.dir) "/")) }}
+{{- fail "oauth.file.dir must be an absolute path below a directory of its own (e.g. /var/lib/kagent-pwa/oauth): the volume is mounted on its parent" }}
 {{- end }}
 {{- end }}
 {{- end }}

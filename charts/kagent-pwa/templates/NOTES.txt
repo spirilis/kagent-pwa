@@ -19,6 +19,17 @@
   OAuth state: BoltDB on an emptyDir; everyone signs in again after the pod is replaced.
 {{- end }}
 {{- end }}
+{{- if include "kagent-pwa.fileStore" . }}
+{{- if .Values.persistence.enabled }}
+  OAuth state: file store {{ .Values.oauth.file.dir }} on PVC {{ include "kagent-pwa.pvcName" . }} ({{ .Values.persistence.accessMode }}{{ if include "kagent-pwa.recreate" . }}, Recreate{{ end }}).
+{{- if and (include "kagent-pwa.multiReplica" .) (ne .Values.persistence.accessMode "ReadWriteMany") }}
+    Several replicas on a {{ .Values.persistence.accessMode }} volume: they all must run on its node.
+{{- end }}
+    On NFS, mount with lookupcache=positive so replicas see each other's new records at once.
+{{- else }}
+  OAuth state: file store on an emptyDir; everyone signs in again after the pod is replaced.
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if .Values.rbac.create }}
   Typed-in egress credentials: on (Role {{ $fullname }} in {{ include "kagent-pwa.appNamespace" . }}).

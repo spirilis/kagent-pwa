@@ -44,7 +44,7 @@ import {
 } from "../../src/gen/a2a_pb";
 import { ErrorInfoSchema } from "../../src/gen/google/rpc/error_details_pb";
 import { caller } from "./identity";
-import { NAMESPACE, refKey, state, visibleTo, type Json, type K8sObject, type SessionRow, type TaskRecord } from "./data";
+import { NAMESPACE, TITLER_AGENT, refKey, state, visibleTo, type Json, type K8sObject, type SessionRow, type TaskRecord } from "./data";
 import { encodePageToken, decodePageToken, isDnsLabel, isDnsSubdomain, sleep, timelinePosition, ts, uuidv4, uuidv7 } from "./util";
 
 export const HITL_URI = "https://kagent.dev/extensions/hitl/v1";
@@ -100,6 +100,10 @@ interface Script {
   args: Json;
   result: Json;
   answer: string;
+  /** Calls made before the main one, each answered after `ms`. */
+  before?: { tool: string; args: Json; result: Json; ms: number }[];
+  /** How long the main call takes (default DELAY.tool). */
+  ms?: number;
 }
 
 function templateSpecOf(agent: K8sObject | undefined): Json {
@@ -128,6 +132,21 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
       args: { repo: "kagent-dev/kagent", state: "merged", since: "24h" },
       result: { result: "#2611 Add egress rules, #2614 Fix session rename, #2620 Bump Go to 1.26" },
       answer: "## Release notes\n\n- **Egress policies** now support per-destination header rules (#2611).\n- Renaming a session no longer resets its updated time (#2614).\n- Built with Go 1.26 (#2620).",
+    };
+  }
+  if (/\bany warnings\b/i.test(prompt)) {
+    // Two slow calls, the first failing as kagent marks a failed call (go/adk toolFailure): the chat's tool
+    // line has time to show each, and the failed/finished counts.
+    return {
+      before: [{
+        tool: "k8s_get_events", args: { namespace: "kagent", type: "Warning" }, ms: 1_500,
+        result: { error: 'events is forbidden: User "system:serviceaccount:kagent:k8s-agent" cannot list resource "events" in the namespace "kagent"', isError: true },
+      }],
+      tool: "k8s_get_pods",
+      args: { namespace: "kagent" },
+      ms: 1_500,
+      result: { result: "NAME READY STATUS RESTARTS\nkagent-controller-6c9f 1/1 Running 0\nkagent-ui-7f2d1 1/1 Running 0" },
+      answer: "I could not read the events (the agent is not allowed to list them), but every pod in **kagent** is Running with no restarts.",
     };
   }
   return {
@@ -271,7 +290,6 @@ class Emitter {
   /** The gateway's terminal frame: the stored task, after the quiescent status. */
   finish(next: TaskStatus): void {
     applyStatus(this.rec.task, next);
-    touchSession(this.rec.sessionId);
     this.task();
   }
 
@@ -286,13 +304,26 @@ class Emitter {
   }
 }
 
-function touchSession(sessionId: string): void {
-  const session = state.sessions.get(sessionId);
-  if (session) session.updatedAt = Date.now();
-}
+// Like kagent, a turn does not move the session's updatedAt (only lifecycle operations and renames do); the
+// time of a chat's last turn is its latest task's status timestamp.
 
 /** Runs the agent side of a new turn. */
+/** The titler's answer: the last user message of the <chat> it was sent, as a model might dress it up
+ * (a label and quotes, which the PWA strips). */
+function titleFor(prompt: string): string {
+  const chat = prompt.split("<chat>")[1]?.split("</chat>")[0] ?? prompt;
+  const asked = chat.split(/\n\n(?=User: |Agent: )/).map((l) => l.trim()).filter((l) => l.startsWith("User: ")).at(-1)?.slice(6) ?? "the chat";
+  return `Title: "${asked.replace(/[^\p{L}\p{N}\s-]/gu, "").trim().split(/\s+/).slice(0, 6).join(" ")}"`;
+}
+
 async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: K8sObject | undefined, hitlActive: boolean): Promise<void> {
+  if (agent?.metadata.name === TITLER_AGENT) {
+    await out.pause(DELAY.working);
+    out.status(status(TaskState.WORKING));
+    await out.stream(titleFor(prompt));
+    out.finish(status(TaskState.COMPLETED));
+    return;
+  }
   const script = scriptFor(agent, prompt);
   await out.pause(DELAY.working);
   out.status(status(TaskState.WORKING));
@@ -331,9 +362,16 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
     return;
   }
 
+  for (const step of script.before ?? []) {
+    const id = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+    out.artifact(artifact([toolCall(id, step.tool, step.args)]), false, true);
+    await out.pause(step.ms);
+    out.artifact(artifact([toolResult(id, step.tool, step.result)]), false, true);
+    await out.pause(DELAY.tool);
+  }
   const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
   out.artifact(artifact([toolCall(callId, script.tool, script.args)]), false, true);
-  await out.pause(DELAY.tool);
+  await out.pause(script.ms ?? DELAY.tool);
   out.artifact(artifact([toolResult(callId, script.tool, script.result)]), false, true);
   await out.pause(DELAY.tool);
   await out.stream(script.answer);
@@ -507,7 +545,6 @@ function prepareSend(tenant: string, message: Message | undefined, user: string,
   });
   const rec: TaskRecord = { task, tenant, sessionId: session.id, owner: user };
   state.tasks.set(id, rec);
-  touchSession(session.id);
   const prompt = user_.parts.map((p) => (p.content.case === "text" ? p.content.value : "")).join(" ");
   return { rec, opened: true, body: (out) => runNewTurn(out, rec, prompt, agent, hitlActive) };
 }
@@ -565,7 +602,6 @@ export function seedConversation(session: SessionRow, prompt: string, at: number
       artifact([textPart(script.answer)], doneAt - 1_000),
     );
     task.status = { $typeName: "lf.a2a.v1.TaskStatus", state: TaskState.COMPLETED, timestamp: ts(doneAt) };
-    session.updatedAt = Math.max(session.updatedAt, doneAt);
   };
   if (finishAfterMs === undefined) complete(at + 41_000);
   else setTimeout(() => complete(Date.now()), finishAfterMs);
@@ -581,6 +617,8 @@ export function seedConversations(): void {
         ? "Summarize cluster health: failing pods, recent warnings and anything that changed overnight."
         : "Are any pods in default unhealthy?";
     const taskId = seedConversation(session, prompt, session.createdAt);
+    // Begun first, used last: its second turn is the newest of all the seeded chats.
+    if (session.name === "Tuesday cluster review") seedConversation(session, "Anything new since Tuesday?", Date.parse("2026-12-02T08:00:00Z"));
     for (const execution of state.executions.values()) {
       if (execution.sessionId === session.id) execution.taskId = taskId;
     }

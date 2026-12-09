@@ -1,12 +1,14 @@
 // One MCP server: its discovered tools (what you came for), then who binds it, then Delete. There is no Get or
-// Update RPC for tool servers, so the page reads the list and editing means delete and recreate.
+// Update RPC for tool servers, so the page reads the list and editing means delete and recreate. Swipe for the
+// next/previous server in the Tools list.
 import { Link, useNavigate, useParams } from 'react-router'
-import { errorText } from '../../api'
+import { errorText, useAppNamespace } from '../../api'
 import { Chevron } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
+import { Pager, PagerPos, neighbours } from '../../components/Pager'
 import { useWrite } from '../../hooks'
 import { useAgents } from '../chats/AgentsPage'
-import { bindsServer, deleteServer, kindOf, useTemplates, useToolServers } from './tools'
+import { bindsServer, deleteServer, kindOf, splitRef, useTemplates, useToolServers } from './tools'
 
 export function ServerPage() {
   const { ns = '', name = '' } = useParams()
@@ -21,10 +23,13 @@ export function ServerPage() {
   const usingTemplates = (templates.data ?? []).filter((t) => t.spec.tools?.some((b) => bindsServer(b, t.metadata.namespace ?? '', ref)))
   const usingAgents = (agents.data ?? []).filter((a) => a.spec.template.inline?.tools?.some((b) => bindsServer(b, a.metadata.namespace ?? '', ref)))
   const del = useWrite(() => deleteServer(ns, name))
+  const appNs = useAppNamespace()
+  const sib = neighbours((servers.data ?? []).map((s) => splitRef(s.ref)).filter((r) => r.namespace === appNs).map((r) => r.name), name)
 
   return (
     <>
-      <TopBar back="/tools" backLabel="Tools" />
+      <TopBar back="/tools" backLabel="Tools"><PagerPos sib={sib} what="MCP server" /></TopBar>
+      <Pager sib={sib} to={(to) => `/tools/servers/${ns}/${to}`} ignore="button, input, textarea, select, label">
       <section className="hero">
         <h1 className="title">{name}</h1>
         <p className="lede">{server ? `${kindOf(server.groupKind)} · ` : ''}{ns}</p>
@@ -108,6 +113,7 @@ export function ServerPage() {
           {server && <><dt>tools</dt><dd>{server.discoveredTools.length}</dd></>}
         </dl>
       </section>
+      </Pager>
     </>
   )
 }

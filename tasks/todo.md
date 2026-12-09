@@ -227,3 +227,254 @@ Notes:
 - Test artifact found on the way: each fake replica hashed the password itself, and local tokens carry the
   hash's fingerprint, so tokens did not cross; real replicas share one users file.
 - Known limits (README): login throttling is per replica; the dynamic-client cap is soft across replicas.
+
+## Chart-managed PostgreSQL (2026-12-02)
+- [x] `oauth.postgres.cluster.enabled` (default on): CNPG `Cluster` `<fullname>-db`, superuser access on
+- [x] Secret `<fullname>-postgres`: random owner/read-write passwords (`lookup`-preserved) + verify-full DSNs
+- [x] Job `<fullname>-db-setup-<revision>` runs `files/setup.sql` (moved from deploy/postgres) every install/upgrade;
+      plain resource, not a hook, so `helm --wait` can't deadlock on the app's init container
+- [x] App: projected secret (existingSecret + DSNs), CNPG CA, `wait-for-db` init container; roles derived from schema
+- [x] Validation: dsn/ownerDsn/role/ownerRole/ca.secretName rejected with the cluster; schema/database identifiers
+- [x] linode values → chart cluster; README, NOTES
+### Review
+- Throwaway namespace on linode: Job waited for the primary and ran setup.sql over TLS; `helm upgrade` kept the
+  passwords and ran Job -2 (Job -1 removed); init container passed once the schema existed; the oauthstore and
+  authn Postgres tests (migrations race + privileges, two replicas) pass in-cluster with the generated DSNs.
+  Namespace deleted.
+- With the cluster off, BYO renders equal HEAD's (one comment differs); bolt renders identical. `go test`,
+  `make test-postgres`, `helm lint` pass.
+
+# Round 4 (2026-12-02): RBAC for typed-in egress Secrets — ROLLED BACK (2026-12-03)
+
+> Rolled back at the user's request: every signed-in user must be able to save typed-in values, and per-user
+> bindings can't cover users admitted by email, emailDomains, anyone or local sign-in. The full Round 4 diff (with
+> the earlier uncommitted work) was saved to the scratchpad before the rollback; the chart is back at 0.1.2 and
+> renders the same as the live release.
+
+The app writes `<policy>-userui-manual` with its own ServiceAccount; before it does, it asks Kubernetes whether
+the *signed-in user* may, and refuses otherwise. Kubernetes evaluates the bindings, kagent-pwa enforces.
+
+Finding: a RoleBinding subject `{apiGroup: auth.kagent.dev, kind: User}` is rejected by the API server
+(linode dry run: `subjects[0].apiGroup: Unsupported value: "auth.kagent.dev": supported values:
+"rbac.authorization.k8s.io"`). So the binding names the same string as a plain RBAC subject:
+`{apiGroup: rbac.authorization.k8s.io, kind: User, name: github:spirilis}`, groups likewise
+(`github:acme`, `github:acme/sre`, `corp:platform-admins`, `auth.kagent.dev:authenticated`).
+
+- [x] `kube`: `Client.Allowed(ctx, Review{User, Groups, Namespace, Verb, Resource, Name})` → LocalSubjectAccessReview
+      (POST `/apis/authorization.k8s.io/v1/namespaces/{ns}/localsubjectaccessreviews`); returns allowed + reason
+- [x] `manualsecret`: check the verb actually about to run (`create` for a new Secret, `update` for a replace),
+      named Secret, before the write; `ErrForbidden` → 403 problem naming the user, verb and Secret. API error → fail closed
+- [x] GET state gains `canWrite` (the same check, verb by existence), so the UI says so before anyone types
+- [x] UI: "Enter value" rules disabled with a note when `canWrite` is false
+- [x] GitHub groups lower-cased in the identity (GitHub org/team names are case-insensitive; RBAC is exact)
+- [x] config `kube.accessReview` (default true); fake kube answers LSAR (deny list for the smoke)
+- [x] Chart: SA Role + `authorization.k8s.io/localsubjectaccessreviews: create`; Role `<fullname>-egress-secret-writer`
+      (secrets get/create/update/patch); RoleBinding `<fullname>-egress-secret-writers` pre-filled from `oauth.access.rules`:
+      github users → User `<p>:<login lower>`, orgs/teams/groups → Group `<p>:<x>`; oidc subjects → User `<p>:<sub>`,
+      groups → Group `<p>:<g>`; emails/emailDomains/anyone/oidc users skipped (no stable subject; NOTES says so).
+      Plus `rbac.egressSecretWriters.extraSubjects` (e.g. `local:alice`). Toggle `rbac.egressSecretWriters.enabled`
+- [x] Tests: kube LSAR request shape; manualsecret create vs update verb, denied, error; httpapi 403; helm render
+      of subjects; `kubectl apply --dry-run=server` on linode; `make ui-test`
+- [x] README + chart bump 0.1.3
+
+## Review (Round 4)
+
+- Deviation from the ask: subjects can't be `apiGroup: auth.kagent.dev` (linode refuses it), so bindings use
+  `rbac.authorization.k8s.io` User/Group with the same names. Since these are real grants, the writer Role gives
+  only create/update/patch on secrets, no get/list.
+- The review runs per attempt in `Put`, so a create that loses a race is re-checked as an update (tested).
+- An unchanged Secret is no write and needs no grant, so users without the grant can still edit the rest of a
+  policy that has typed-in rules (`savePolicy` always PUTs the Secret for such a policy).
+- That shortcut applies only when the request carries no values; otherwise a denied user could confirm a guessed
+  value by 200 vs 403 (tested: re-sending the stored value is 403).
+- The new-policy page asks too (by the settled name, once a typed-in rule exists), so a denied user learns before
+  Create rather than from a "created, but values not saved" toast (smoke step added).
+- linode LSAR for the app's own ServiceAccount: `allowed: true` with the RoleBinding named, so the request shape
+  gets a real yes.
+- GitHub groups are folded to lower case in `User.Groups` only (not `ProviderGroups`, which go upstream).
+- Evidence:
+  - `go vet`, `go test ./...` green; `make ui-test` all passed (new step: denied field disabled, screenshot read);
+  - helm lint --strict; render matrix (mixed-case org/team, OIDC subjects/groups, skipped rules, dedupe,
+    extraSubjects, writers off, accessReview off, rbac off, local only → Role, no binding); bad extraSubjects fail;
+  - `kubectl --context linode apply --dry-run=server` of rbac + configmap: accepted;
+  - linode LSAR for github:spirilis today: `{"allowed":false}` (no binding yet; the chart's binding fixes that).
+- Chart 0.1.3. Not deployed, not committed.
+
+## Round 5 — chats sorted by last use (2026-12-03)
+
+- [x] Find why: kagent's ListSessions returns sessions by id (UUIDv7, oldest first), 100 per page at most;
+      the UI kept that order, and "Recent" took the 5 oldest of the first 25.
+- [x] `listChats` in `web/src/pages/chats/sessions.tsx`: reads every page, sorts by `updatedAt` (moved by kagent
+      when a session is resumed or snapshotted after a turn), newest first. Used by the agent page, the chat
+      swipe order and Recent. List pages re-read on open (`refetchOnMount: 'always'`).
+- [x] Fake controller: "Tuesday cluster review" began earliest but was used last (12-02).
+- [x] Smoke: Recent order by last use; the chat just used is first; swipe left/right from it; delete the new
+      chat (first row), not a seeded one the schedule steps open.
+- [x] Chart 0.1.3 / appVersion 0.1.3.
+
+### Review
+tsc (app and fake controller) clean; `make ui-test` all passed; phone-chats.png shows Tuesday cluster review
+(1d ago) above Morning cluster health report (2d ago). Not committed or deployed.
+
+### Round 5b — the order was still wrong on linode (0.1.3)
+- [x] Cause: kagent moves a session's `updatedAt` only on lifecycle operations and renames. After a turn, the
+      snapshot is recorded on the task (`FinishSessionQuiescence` updates `session_task`), not on the session.
+      The fake controller moved `updatedAt` on every turn, so the 0.1.3 test could not catch it.
+- [x] `listChats` now also reads A2A `ListTasks` once per agent, with no context, so it lists the tasks of all
+      the caller's chats with that agent (history 0, no artifacts, 100 a page). Last use = max(newest task status
+      timestamp, session updatedAt/createdAt). Rows show that time. Recent fetches turns only for the app's
+      namespace.
+- [x] Fake: no `updatedAt` change on turns (as in kagent); "Tuesday cluster review" has a second turn on 12-02.
+- [x] Chart 0.1.4. tsc clean; `make ui-test` all passed (Recent: Tuesday · Morning · Untitled).
+
+## Round 6 — swipe between list pages (2026-12-03)
+
+- [x] `components/Pager.tsx`: `<Pager>` (useSwipe; follows the finger, slides out, `navigate(replace)` with
+      `state.enter`, slides in; remounts per path so no editor state or transform carries over), `PagerPos`
+      ("2 of 5" chip, class `page-pos`), `neighbours`. `.pager` CSS (pan-y, enter animations).
+- [x] An agent's page → next/previous agent (Chats' Agents order); chat rows keep their own swipe (ignored).
+      The chat thread's swipe between that agent's chats is unchanged (ChatPage untouched).
+- [x] A schedule → next/previous schedule (Schedules order).
+- [x] Tools: MCP server, agent template, and agent-with-own-tools pages each swipe within their Tools section.
+- [x] Egress policy → next/previous policy; disabled while the form has unsaved changes.
+- [x] Presses on buttons, fields and labels are not page swipes.
+- [x] Smoke: swipe-and-back on an agent, a schedule, an MCP server, a template and a policy; a dirty policy does
+      not swipe away. Chart 0.1.5. `make ui-test` all passed.
+- [x] 0.1.6: the blank space under short content did not swipe (the pager ended with its content). CSS only:
+      `.main:has(> .pager)` is a min-100dvh flex column and the pager flexes to fill it. Smoke checks a point
+      just above the bottom bar on an agent's page is inside the pager. `make ui-test` all passed.
+
+## Round 7 — tool activity block (2026-12-03)
+
+Replace kagent's one-bubble-per-call/result transcript with one bordered block per run of tool activity,
+updated in place (like Claude's "Using …" line).
+- [x] `pages/chats/toolActivity.ts` (pure): split the transcript into bubbles and tool runs (consecutive
+      tool_call / tool_result / tool_not_run parts, across messages, until prose or a decision record); pair
+      results to calls by id across the whole transcript; status per call: running / ok / failed
+      (`response.isError === true`, a string `response.error`, or not run).
+- [x] `ToolActivity` block in ChatPage: while the turn runs, "Calling <name>…" (or "Waiting for approval:
+      <name>"); "· N finished" (green) and "· M failed" (red) only once something failed. Done: "Used N tools"
+      plus the same stats. Tap to expand: each call with its status, args and result (the old detail).
+- [x] Fake: a turn that calls a slow failing tool then a passing one ("warnings" in the prompt).
+- [x] Smoke: running line, failed/finished stats, final summary, expand shows the calls; update the steps that
+      read `.bubble-agent .tool`.
+- [x] Chart 0.1.7; tsc; `make ui-test`; screenshots read.
+
+### Review
+`make ui-test` all passed: one block per run ("Used 1 tool"), the live line moving from "Calling k8s_get_events…" to
+"Calling k8s_get_pods… · 0 finished · 1 failed" in the same block, the summary "Used 2 tools · 1 finished · 1 failed"
+(green/red checked by computed colour), the expanded ✗/✓ list, "Waiting for approval: k8s_delete_pod", and the approved
+call finishing in its block. Screenshots phone-tools-live/-done read. Choices: a rejected call counts as failed (kagent
+marks it isError); a call left without a result after its turn ended counts as failed; the typing dots hide while the
+live block shows. Not committed or deployed.
+
+## Round 8 — OAuth store on generic-go-mcp's file store (2026-12-06)
+
+Ask (user): rework the OAuth logic on generic-go-mcp v0.14.0's file-based store (`auth.storage.type: file`).
+Backup of the uncommitted tree before this round (in the session scratchpad; a reboot can clear it):
+`/tmp/claude-1000/-home-spirilis-src-lounge/f8608259-f3de-5b55-be04-13792263eb5f/scratchpad/kagent-pwa-backup-pre-round8/`
+(worktree.diff, staged.diff, untracked.tgz; the only copy of the CNPG chart work).
+
+Decisions (user): the file store replaces PostgreSQL (bolt stays as the default); linode runs `file` on a
+1-replica local-path PVC.
+
+Plan:
+- [x] go.mod → generic-go-mcp v0.14.0; `go mod tidy` drops pgx
+- [x] config: drop `auth.oauthStore` / `Postgres` / `KAGENT_PWA_OAUTH_POSTGRES_DSN_FILE`; the store is
+      generic-go-mcp's own `auth.oauth.storage` (`type: file`, `dir`), opened by `NewAuthService`
+- [x] main.go: drop `openOAuthStore`; keep `authn.Options.OAuthStore` as the test seam
+- [x] delete `internal/oauthstore`, `make test-postgres`
+- [x] `replicas_test.go`: two `auth.NewFileStorage` instances on one temp dir (flaky outage wrapper and the Bolt
+      control kept); runs in plain `go test`, also `-race`
+- [x] chart: `oauth.store: bolt|file` (`oauth.file.dir`), persistence serves both; >1 replica needs `file` +
+      persistence; Recreate only for bolt; remove CNPG Cluster, setup Job + setup.sql, init container, DSNs, CA;
+      NFS `lookupcache=positive` note; chart 0.1.8
+- [x] deploy/values-linode.yaml, README, NOTES
+- [x] verify: vet, `go test -race ./...`, helm lint --strict + render matrix + bad values, pod-like non-root
+      read-only run writing the store, `make ui-test` once
+
+### Review
+- Go: no store code of our own any more. `auth.oauth.storage {type: file, dir}` goes straight to generic-go-mcp
+  v0.14.0, which opens the store. `internal/oauthstore`, pgx, `make test-postgres`, the `auth.oauthStore` config
+  and `KAGENT_PWA_OAUTH_POSTGRES_DSN_FILE` are gone. main.go logs the store type and path.
+- Tests (plain `go test`, no Docker any more; also `-race`):
+  - `TestTwoReplicasShareOAuth`: two `NewFileStorage` instances on one directory carry the full hop-crossing flow
+    (/register→A /authorize→B /callback→A /consent→B /token→A), refresh, refusal of a spent refresh token, the
+    503 outage path, and local tokens across replicas.
+  - `TestTwoReplicasShareOAuthFromConfig`: the same through config alone, as the chart deploys it (the
+    directory is created 0700).
+  - The BoltDB control still fails with `invalid_client`.
+- Chart 0.1.8:
+  - `oauth.store: bolt|file`, `oauth.file.dir`; the volume is mounted on the parent directory of either store.
+  - Recreate for bolt, and for any persistence that isn't ReadWriteMany.
+  - Gone: the CNPG Cluster, the setup Job and setup.sql, the init container, the DSNs and the CA mount.
+- Evidence:
+  - `go vet`, `go test -race ./...` and `make test` are green; `make ui-test` passed in one run (exit 0).
+  - `helm lint --strict` passes with the base values and with linode's.
+  - The bolt renders (emptyDir, PVC, local+OAuth) are byte-identical to before the change, apart from the
+    version labels and the checksums those labels feed.
+  - File matrix: emptyDir; PVC RWO (Recreate); 2 replicas RWO (Recreate, PDB); RWX (RollingUpdate);
+    autoscaling; existingClaim (no PVC); custom dir (mount on its parent).
+  - Bad values fail with clear messages: file with more than one replica and no persistence; RWOP with several
+    replicas; an unknown access mode; a relative dir or `/oauth`; `postgres`; bolt with several replicas;
+    persistence without OAuth.
+  - The linode render passed `kubectl apply --dry-run=server`.
+  - Pod-like run of the built image: two containers, read-only rootfs, uid 65532, all caps dropped, one shared
+    volume. Both answered /healthz 200. A client registered on A was accepted by /authorize on B (302 to
+    GitHub). The store directory was created as `0700` dirs and `0600` files owned by 65532.
+- Not verified:
+  - A real NFS/RWX mount (none on linode or apollo).
+  - The upgrade on linode itself.
+- linode's Deployment now uses Recreate (RWO PVC) where it rolled before: a short gap on each upgrade.
+- Upgrading linode removes Cluster kagent-pwa-db (and its PVC) and Secret kagent-pwa-postgres. Nothing
+  migrates, so the one user signs in again.
+- `~/k8s/kagent-pwa/values-linode.yaml` still says `store: postgres` and needs the same edit as
+  `deploy/values-linode.yaml`.
+- **Deployed 2026-12-06** (on the user's instruction): `deploy-assets-oci.sh` pushed image and chart 0.1.8, and `upgr.sh 0.1.8` was run.
+  - Revision 9 failed: the Recreate switch left the defaulted `rollingUpdate` behind under server-side apply.
+    Fixed by patching the live strategy once; revision 10 deployed.
+  - Checks: image 0.1.8, strategy Recreate, PVC kagent-pwa-oauth bound (local-path, 64Mi), the log shows
+    `OAuth store type=file`, and /healthz is 200.
+  - Gone: the CNPG Cluster kagent-pwa-db, its PVC and PV, Secret kagent-pwa-postgres, ConfigMap
+    kagent-pwa-db-setup and the Job. kagent's own Cluster `db` was untouched.
+  - `~/k8s/kagent-pwa/values-linode.yaml` was switched to `store: file` with persistence (backup in the
+    scratchpad as values-linode.k8s.bak).
+
+
+## Round 9: chat titles from a titler agent (2026-12-08). Done, 0.1.9 deployed to linode
+
+Background: titles are `Session.name`, which kagent stores in its Postgres (inside the `session` row's `data`) and
+sets only through `SessionService/UpdateSessionName` (owner only, max 200 characters, no leading or trailing
+whitespace, no control characters). Nothing in kagent ever set it. kagent has no call that generates text
+outside an agent run, so titles come from a kagent agent, which reuses ModelConfig, the egress gateway's
+credential injection and Bedrock/IRSA.
+
+Decisions (user, 2026-12-08): use a titler agent; keep titles current (re-title from the last 2-3 exchanges
+after each turn); hide the titler agent in the app unless a Me option (off by default) shows it.
+
+- [x] Config `titler.agent` / `KAGENT_PWA_TITLER_AGENT`, exposed as `titlerAgent` in `GET /api/v1/info`.
+- [x] Chart: `titler.*` values; `templates/titler.yaml` (Agent, no tools; optional ModelConfig
+      `<agent>-model`); fails without `titler.harness`.
+- [x] `titleText.ts` (pure): `titlePrompt` (last 3 exchanges, text only, about 4 KB, current title) and
+      `cleanTitle` (first line, no label/quotes/markdown/full stop, at most 10 words and 200 characters).
+- [x] `titler.ts`: one queue per tab; one titler chat per user ("Chat titles"), replaced after 20 turns or when
+      it can't be read; `UpdateSessionName` as the user; list caches updated in place.
+- [x] Triggers: ChatPage on each completed turn; lists backfill 3 untitled chats per view, retrying failures.
+- [x] Titler agent and its chats hidden from Agents and Recent; Me → "Show the titler agent" (per device).
+- [x] Tap the chat title to rename it.
+- [x] Chats sort by their newest turn, else creation time: no longer by updatedAt, which a rename moves.
+- [x] Tests: Go (config, info); `npm run titles:check` (in `make test`); fake controller `chat-titler`;
+      smoke: hidden agent, backfill, title after a turn, retitle after the next, rename, Me switch.
+
+## Review (Round 9)
+- `make test` passes; `make ui-test` 126/126 (6 new titler checks plus rename). Screenshots of the chat header
+  and Me checked by eye.
+- Chart rendered against `values-linode.yaml`; Agent and ModelConfig server-side dry-run against linode.
+- Deployed 0.1.9 (image and chart pushed, helm revision 11). Image tag 0.1.9; healthz 200; info names
+  `kagent-pwa-titler`; the Agent is Ready (harness `claude`, `default-model-config`).
+- Live: one titler turn through the controller replied "cert-manager Certificate stuck not Ready, fixed with
+  Cloudflare DNS-01" (test chat deleted). The open app had already titled 5 real chats (price-watch runs,
+  erictest2) through its "Chat titles" chat.
+- Edited `~/k8s/kagent-pwa/values-linode.yaml` (titler block).
+- Known: a typed name is replaced after the next finished turn ("keep current"); titling runs only while the
+  app is open. Open: a cheaper ModelConfig (Haiku) via `titler.model.create`; a per-device off switch or pin.

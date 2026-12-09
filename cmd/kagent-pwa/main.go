@@ -26,7 +26,6 @@ import (
 	"github.com/spirilis/kagent-pwa/internal/kube"
 	"github.com/spirilis/kagent-pwa/internal/manualsecret"
 	"github.com/spirilis/kagent-pwa/internal/metrics"
-	"github.com/spirilis/kagent-pwa/internal/oauthstore"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
 )
 
@@ -72,6 +71,11 @@ func serve(cfgPath string, log *slog.Logger) error {
 	}
 	if cfg.Auth.OAuth.Enabled {
 		opts.OAuth = &cfg.Auth.OAuth
+		if st := cfg.Auth.OAuth.Storage; st.Type == "file" {
+			log.Info("OAuth store", "type", "file", "dir", st.Dir)
+		} else {
+			log.Info("OAuth store", "type", "bolt", "dbPath", st.DBPath)
+		}
 	}
 	if f := cfg.Auth.Local.UsersFile; f != "" {
 		if opts.LocalUsers, err = authn.LoadLocalUsers(f); err != nil {
@@ -82,12 +86,6 @@ func serve(cfgPath string, log *slog.Logger) error {
 				return fmt.Errorf("session key: %w", err)
 			}
 		}
-	}
-	if pg := cfg.Auth.OAuthStore.Postgres; pg.DSNFile != "" && opts.OAuth != nil {
-		if opts.OAuthStore, err = openOAuthStore(pg); err != nil {
-			return err
-		}
-		log.Info("OAuth store", "backend", "postgres", "schema", pg.Schema, "role", pg.Role)
 	}
 	auth, err := authn.New(opts)
 	if err != nil {
@@ -100,12 +98,15 @@ func serve(cfgPath string, log *slog.Logger) error {
 		return err
 	}
 	asserter.Audience = cfg.Controller.Identity.Audience
+	if err := asserter.UseUserIDMap(cfg.Controller.Identity.UserIDMap); err != nil {
+		return err
+	}
 	authz := grpcproxy.AllowAll{} // FUTURE: SubjectAccessReview with the user's auth.kagent.dev/User name and groups
 	proxy, err := grpcproxy.New(cfg.Controller.URL, asserter, authz, log)
 	if err != nil {
 		return err
 	}
-	log.Info("kagent controller", "url", cfg.Controller.URL, "identity", asserter.Mode, "userIdClaim", asserter.UserIDClaim)
+	log.Info("kagent controller", "url", cfg.Controller.URL, "identity", asserter.Mode, "userIdClaim", asserter.UserIDClaim, "mappedUsers", len(asserter.UserIDMap))
 
 	// Typed-in egress credentials are written to Secrets through the Kubernetes API (the controller's
 	// EgressPolicy RPCs carry no secret material). Without an API server the feature is off, not fatal.
@@ -121,7 +122,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 	log.Info("namespace", "name", cfg.Namespace, "typedInSecrets", secrets != nil)
 
 	srv := &httpapi.Server{Version: version, Auth: auth, Proxy: proxy, Asserter: asserter,
-		Namespace: cfg.Namespace, Secrets: secrets, Authz: authz, Logger: log}
+		Namespace: cfg.Namespace, TitlerAgent: cfg.Titler.Agent, Secrets: secrets, Authz: authz, Logger: log}
 	api := &http.Server{Addr: cfg.Listen, Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10}
 	met := &http.Server{Addr: cfg.MetricsListen, Handler: metrics.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -146,29 +147,4 @@ func serve(cfgPath string, log *slog.Logger) error {
 	_ = api.Shutdown(shut)
 	_ = met.Shutdown(shut)
 	return err
-}
-
-// openOAuthStore connects the shared PostgreSQL OAuth store and runs its migrations.
-func openOAuthStore(pg config.Postgres) (*oauthstore.Store, error) {
-	read := func(what, path string) (string, error) {
-		if path == "" {
-			return "", nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return "", fmt.Errorf("OAuth store %s: %w", what, err)
-		}
-		return strings.TrimSpace(string(b)), nil
-	}
-	dsn, err := read("connection string", pg.DSNFile)
-	if err != nil {
-		return nil, err
-	}
-	ownerDSN, err := read("owner connection string", pg.OwnerDSNFile)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	return oauthstore.Open(ctx, oauthstore.Config{DSN: dsn, Role: pg.Role, OwnerDSN: ownerDSN, OwnerRole: pg.OwnerRole, Schema: pg.Schema})
 }

@@ -99,6 +99,30 @@ const swipeChat = async (pg, dx) => {
   if (!at) throw new Error('no free spot in the transcript to swipe from')
   await touchDrag(pg, at, { x: at.x + dx, y: at.y + 6 })
 }
+// Swipe a list page (an agent, a schedule, a tool server, a policy) sideways from its title, then back: the
+// neighbour opens in place of it, and the opposite swipe returns.
+const swipePageAndBack = async (pg, what) => {
+  const pos = pg.locator('.topbar .page-pos')
+  const start = { url: pg.url(), pos: await pos.innerText(), title: await pg.locator('.pager .hero .title').first().innerText() }
+  const [i, n] = start.pos.match(/(\d+) of (\d+)/).slice(1).map(Number)
+  const swipe = async (dx) => {
+    await pg.waitForTimeout(400) // the slide-in settles (mid-animation the page is still off to the side)
+    const b = await pg.locator('.pager .hero .title').first().boundingBox()
+    const x = dx < 0 ? 330 : 80
+    await touchDrag(pg, { x, y: b.y + b.height / 2 }, { x: x + dx, y: b.y + b.height / 2 + 6 })
+  }
+  const dx = i < n ? -230 : 230
+  await swipe(dx)
+  await pg.waitForURL((u) => u.toString() !== start.url, { timeout: 5000 })
+  await pg.waitForFunction((t) => document.querySelector('.pager .hero .title')?.textContent !== t, start.title)
+  const moved = { pos: await pos.innerText(), title: await pg.locator('.pager .hero .title').first().innerText() }
+  check(moved.pos.includes(`${dx < 0 ? i + 1 : i - 1} of ${n}`),
+    `a swipe ${dx < 0 ? 'left' : 'right'} on ${what} opens the ${dx < 0 ? 'next' : 'previous'} one (${start.title} ${start.pos} → ${moved.title} ${moved.pos})`)
+  await swipe(-dx)
+  await pg.waitForURL(start.url, { timeout: 5000 })
+  await pg.getByRole('heading', { name: start.title, exact: true }).waitFor()
+  check(true, `the opposite swipe comes back to ${start.title}`)
+}
 const toast = (pg, text) => pg.locator('.toast').getByText(text).waitFor()
 
 try {
@@ -139,7 +163,15 @@ try {
   // Chats: an agent with an unbroken 90-character name must still fit.
   await p.getByRole('list', { name: 'Agents' }).getByText('k8s-agent', { exact: true }).waitFor()
   await p.getByRole('list', { name: 'Recent chats' }).waitFor()
+  const recentNames = await p.getByRole('list', { name: 'Recent chats' }).locator('.row-name').allInnerTexts()
+  check(recentNames[0] === 'Tuesday cluster review' && recentNames[1] === MORNING,
+    `Recent lists chats by last use, not by when they began (${recentNames.join(' · ')})`)
   check(await p.getByText(/team-b|Team B/).count() === 0, 'Chats lists only the kagent namespace (no team-b agent or chat)')
+  check(await p.getByRole('list', { name: 'Agents' }).getByText('chat-titler').count() === 0, 'the titler agent is hidden from Agents')
+  // The seeded release-notes chat has no name: the list has the titler name it.
+  await p.getByRole('list', { name: 'Recent chats' }).getByText('Draft release notes for what merged', { exact: true }).waitFor({ timeout: 10000 })
+  check(true, 'an untitled chat in a list gets a title from the titler')
+  check(await p.getByText('Chat titles').count() === 0, "the titler's own chat is not in Recent")
   await fits(p, 'chats')
   await shoot(p, 'phone-chats', { fullPage: true })
   check(await p.locator('.bottombar a, .bottombar button').count() === 3, 'the bottom bar has three entries (Chats, Schedules, More)')
@@ -191,6 +223,14 @@ try {
   await p.getByRole('list', { name: 'Agents' }).getByText('k8s-agent', { exact: true }).click()
   await p.getByRole('heading', { name: 'k8s-agent' }).waitFor()
   check(await p.getByRole('list', { name: 'Chats' }).locator('li').first().innerText().then((t) => t.includes('New chat')), 'New chat is the first row')
+  await swipePageAndBack(p, 'an agent')
+  const blank = await p.evaluate(() => {
+    const bar = document.querySelector('.bottombar').getBoundingClientRect().top
+    const list = document.querySelector('.pager .list').getBoundingClientRect().bottom
+    const y = Math.max(list + 8, bar - 40)
+    return { y: Math.round(y), pager: !!document.elementFromPoint(206, y)?.closest('.pager') && y < bar }
+  })
+  check(blank.pager, `the blank space under an agent's chats swipes too (y=${blank.y} is in the pager)`)
   await p.getByText('New chat', { exact: true }).click()
   await p.getByLabel('Message').waitFor()
   check(!(await p.locator('.bottombar').isVisible()), 'an open chat hides the bottom bar (immersive)')
@@ -199,19 +239,61 @@ try {
   await msg.fill('How are the pods in kagent doing?')
   await p.getByRole('button', { name: 'Send' }).click()
   await p.locator('.bubble-user').getByText('How are the pods').waitFor()
-  await p.locator('.bubble-agent .tool summary').getByText('k8s_get_pods').first().waitFor()
+  await p.locator('.toolrun').first().waitFor()
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   check(await p.locator('.bubble-agent .md').count() > 0, 'a message streams back an answer with its tool calls')
+  const chatTitle = p.locator('.chat-title .row-name')
+  await chatTitle.getByText('How are the pods in kagent', { exact: true }).waitFor({ timeout: 10000 })
+  check(true, "a finished turn titles the chat (the titler's reply without its label and quotes)")
+  const run1 = p.locator('.toolrun').last()
+  check(await run1.locator('.toolrun-line').first().innerText() === 'Used 1 tool' && await p.locator('.bubble .tool').count() === 0,
+    `tool calls and results fold into one block that sums up (${await run1.locator('.toolrun-line').first().innerText()})`)
+  await run1.locator(':scope > summary').click()
+  check(await run1.getByRole('list', { name: 'Tool calls' }).getByText('k8s_get_pods').count() === 1
+    && await run1.getByLabel('Finished', { exact: true }).count() === 1, 'tapping the block lists the call, finished')
+  await run1.locator(':scope > summary').click()
   check(await p.locator('.bubble-agent .md strong').count() > 0 && !(await p.locator('.bubble-agent').last().innerText()).includes('**'),
     'agent replies render markdown')
   await fits(p, 'chat')
   await shoot(p, 'phone-chat')
+
+  // A turn with a failing call: the block updates in place, with finished/failed counts once one failed.
+  await msg.fill('Any warnings in kagent?')
+  await p.getByRole('button', { name: 'Send' }).click()
+  const live = p.locator('.toolrun.live')
+  await live.getByText('Calling k8s_get_events…').waitFor({ timeout: 5000 })
+  check(await live.locator('.toolrun-bad').count() === 0, 'while nothing has failed the line shows only the call (Calling k8s_get_events…)')
+  await live.getByText('Calling k8s_get_pods…').waitFor({ timeout: 5000 })
+  const liveText = await live.locator(':scope > summary').innerText()
+  check(liveText === 'Calling k8s_get_pods… · 0 finished · 1 failed', `the same block moves to the next call and counts the failure (${liveText})`)
+  check(await p.locator('.toolrun').count() === 2, 'the two calls share one block')
+  await shoot(p, 'phone-tools-live')
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  await chatTitle.getByText('Any warnings in kagent', { exact: true }).waitFor({ timeout: 10000 })
+  check(true, 'the next finished turn retitles the chat from its latest exchanges')
+  p.once('dialog', (d) => void d.accept('  My own  name '))
+  await p.getByRole('button', { name: /^Rename chat Any warnings/ }).click()
+  await chatTitle.getByText('My own name', { exact: true }).waitFor({ timeout: 5000 })
+  check(true, 'tapping the title renames the chat (spaces tidied for kagent)')
+  const run2 = p.locator('.toolrun').last()
+  const done = await run2.locator('.toolrun-line').first().innerText()
+  const colors = await run2.evaluate((el) => ({
+    ok: getComputedStyle(el.querySelector('.toolrun-ok')).color, bad: getComputedStyle(el.querySelector('.toolrun-bad')).color,
+  }))
+  check(done === 'Used 2 tools · 1 finished · 1 failed' && colors.ok === 'rgb(22, 101, 52)' && colors.bad === 'rgb(153, 27, 27)',
+    `when the turn ends the block sums up, finished in green and failed in red (${done}; ${colors.ok} / ${colors.bad})`)
+  await run2.locator(':scope > summary').click()
+  check(await run2.getByLabel('Failed', { exact: true }).count() === 1 && await run2.getByLabel('Finished', { exact: true }).count() === 1, 'the expanded block marks the failed call')
+  await shoot(p, 'phone-tools-done')
+  await run2.locator(':scope > summary').click()
 
   await msg.fill('Delete the crashing pod, I approve')
   await p.getByRole('button', { name: 'Send' }).click()
   const ask = p.getByRole('region', { name: 'Approval needed' })
   await ask.waitFor({ timeout: 15000 })
   check(await ask.getByText('k8s_delete_pod').count() > 0, 'a tool that needs approval asks first, naming the tool')
+  check(await p.locator('.toolrun.live > summary').innerText() === 'Waiting for approval: k8s_delete_pod',
+    `the tool line says it is waiting for approval (${await p.locator('.toolrun.live > summary').innerText().catch(() => 'none')})`)
   await p.waitForTimeout(300) // let the scroll settle
   const clear = await p.evaluate(() => {
     const btn = [...document.querySelectorAll('.question button')].pop().getBoundingClientRect()
@@ -226,21 +308,27 @@ try {
   await p.locator('.hitl-record').getByText('approved').waitFor({ timeout: 15000 })
   await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
   check(true, 'Approve resumes the turn and the decision stays in the transcript')
+  const approvedRun = await p.locator('.toolrun').last().locator('.toolrun-line').first().innerText()
+  check(approvedRun === 'Used 1 tool', `the approved call finishes in the block that showed it (${approvedRun})`)
 
-  // Swipes between the agent's chats (same order as its list), with the position in the header.
+  // Swipes between the agent's chats (same order as its list, so the chat just used is first), with the
+  // position in the header.
   const pos = p.locator('.chat-pos')
   const startUrl = p.url()
+  await p.waitForFunction(() => /\b1 of \d+$/.test(document.querySelector('.chat-pos')?.textContent ?? ''), null, { timeout: 5000 })
   const startPos = await pos.innerText()
-  await swipeChat(p, 230)
+  await swipeChat(p, -230)
   await p.waitForURL((u) => u.toString() !== startUrl, { timeout: 5000 })
   await p.waitForFunction((t) => document.querySelector('.chat-pos')?.textContent !== t, startPos)
-  check(/\/chats\/kagent\/k8s-agent\/[0-9a-f-]{36}$/.test(p.url()), `a swipe right opens the previous chat of the agent (${startPos} → ${await pos.innerText()})`)
-  await swipeChat(p, -230)
+  check(/\/chats\/kagent\/k8s-agent\/[0-9a-f-]{36}$/.test(p.url()), `a swipe left opens the next chat of the agent (${startPos} → ${await pos.innerText()})`)
+  await swipeChat(p, 230)
   await p.waitForURL(startUrl, { timeout: 5000 })
-  check(true, 'a swipe left comes back to the next one')
+  check(true, 'a swipe right comes back to the previous one')
 
   await p.getByRole('link', { name: /^Back to/ }).click()
   await p.locator('.bottombar').waitFor()
+  const firstChat = await p.getByRole('list', { name: 'Chats' }).locator('li.swipe-row a').first().getAttribute('href')
+  check(startUrl.endsWith(firstChat), `the chat just used is first in the agent's list (${firstChat})`)
 
   // Chat rows: swipe left reveals Delete (asks first); a tap elsewhere puts it away.
   const chatRows = p.getByRole('list', { name: 'Chats' }).locator('li.swipe-row')
@@ -253,11 +341,11 @@ try {
   await p.getByRole('heading', { name: 'k8s-agent' }).click()
   await firstDelete.waitFor({ state: 'hidden' })
   check(true, 'a chat-row swipe reveals Delete, and a tap elsewhere hides it')
-  await swipeRowLeft(p, chatRows.last())
-  const lastDelete = chatRows.last().getByRole('button', { name: /^Delete chat/ })
-  await lastDelete.waitFor()
+  // Delete the chat made above (first now: it was used last), not a seeded one the schedule steps open.
+  await swipeRowLeft(p, chatRows.first())
+  await firstDelete.waitFor()
   p.once('dialog', (d) => d.accept())
-  await lastDelete.click()
+  await firstDelete.click()
   await toast(p, 'Chat deleted')
   await p.waitForFunction((n) => document.querySelectorAll('[aria-label="Chats"] li.swipe-row').length === n - 1, nChats)
   check(true, 'Delete (confirmed) removes the chat')
@@ -316,6 +404,7 @@ try {
   check(p.url().includes('?schedule=') && /\b2 of 2$/.test(await p.locator('.chat-pos').innerText()), 'a swipe moves to the next run and keeps ?schedule=')
   await p.getByRole('link', { name: 'Back to the schedule' }).click()
   await p.getByRole('heading', { name: MORNING }).waitFor()
+  await swipePageAndBack(p, 'a schedule')
 
   await p.getByRole('link', { name: /^Back to/ }).click()
   await p.getByRole('link', { name: 'New schedule' }).click()
@@ -357,10 +446,12 @@ try {
   check(true, 'a new MCP server with a secret header is created and opens')
   await fits(p, 'MCP server')
   await p.screenshot({ path: `${SHOTS}/phone-server.png`, fullPage: true })
+  await swipePageAndBack(p, 'an MCP server')
 
   await p.getByRole('link', { name: /^Back to/ }).click()
   await p.getByRole('list', { name: 'Agent templates' }).getByText('shared-brain', { exact: true }).click()
   await p.getByRole('heading', { name: 'shared-brain' }).waitFor()
+  await swipePageAndBack(p, 'an agent template')
   await p.getByRole('switch', { name: 'smoke-mcp: not attached' }).click()
   await toast(p, 'smoke-mcp attached')
   await p.getByRole('group', { name: 'grafana-mcp tools' }).getByRole('button', { name: 'grafana_list_dashboards' }).click()
@@ -386,6 +477,14 @@ try {
   await p.getByLabel('Name', { exact: true }).fill('smoke-egress')
   await p.getByLabel('Origin').fill('https://api.smoke.example.com')
   await p.getByRole('button', { name: 'Add credential rule' }).click()
+  const hdr = p.getByLabel('Header'), pfx = p.getByLabel('Prefix')
+  check(await hdr.inputValue() === '' && await pfx.inputValue() === ''
+    && await hdr.getAttribute('placeholder') === 'Authorization' && await pfx.getAttribute('placeholder') === 'Bearer',
+  'a new rule starts with Header and Prefix empty, Authorization and Bearer only as placeholders')
+  await hdr.focus()
+  const focusedHint = await hdr.evaluate((el) => getComputedStyle(el, '::placeholder').color)
+  check(focusedHint === 'rgba(0, 0, 0, 0)', 'a focused Header hides its placeholder', () => `placeholder color ${focusedHint}`)
+  await hdr.fill('Authorization')
   // A new rule may start on "Enter value" when the server can write Secrets; this one names an existing one.
   await p.getByRole('group', { name: 'Credential' }).getByRole('button', { name: 'Existing Secret' }).click()
   await p.getByLabel('Secret', { exact: true }).fill('smoke-token')
@@ -435,6 +534,7 @@ try {
   await p.getByLabel('Origin').fill('https://api.typed.example.com')
   await p.getByRole('button', { name: 'Add credential rule' }).click()
   check(await p.getByRole('button', { name: 'Enter value' }).getAttribute('aria-pressed') === 'true', 'a new credential rule defaults to a typed-in value')
+  await p.getByLabel('Header').fill('Authorization')
   await p.getByLabel('Value', { exact: true }).fill(VALUE1)
   await p.getByRole('button', { name: 'Create policy' }).click()
   await toast(p, 'Egress policy created')
@@ -451,7 +551,16 @@ try {
   check(await p.getByLabel('Value · stored').inputValue() === '', 'the stored value is not sent back to the browser')
   await fits(p, 'typed-in credential')
   await shoot(p, 'phone-policy-typed', { fullPage: true })
+  await swipePageAndBack(p, 'a policy')
   await p.getByLabel('Value · stored').fill(VALUE2)
+  {
+    const url = p.url()
+    await p.waitForTimeout(400)
+    const b = await p.locator('.pager .hero .title').first().boundingBox()
+    for (const [x, dx] of [[330, -230], [80, 230]]) await touchDrag(p, { x, y: b.y + b.height / 2 }, { x: x + dx, y: b.y + b.height / 2 + 6 })
+    await p.waitForTimeout(500)
+    check(p.url() === url, 'a policy with unsaved changes does not swipe away')
+  }
   await savePolicy()
   sec = await typedSecret()
   check(sec?.data?.[TKEY] === VALUE2 && Object.keys(sec.data).length === 1, 'typing a new value replaces it')
@@ -484,6 +593,13 @@ try {
   await meTheme.getByRole('radio', { name: 'Dark' }).check()
   check(await bg(p) === 'rgb(8, 7, 12)', 'the theme switch on Me works too')
   await meTheme.getByRole('radio', { name: 'System' }).check()
+  const showTitler = p.locator('main').getByRole('switch', { name: 'Show the titler agent' })
+  await showTitler.check()
+  await tab(p, 'Chats')
+  await p.getByRole('list', { name: 'Agents' }).getByText('chat-titler', { exact: true }).waitFor({ timeout: 5000 })
+  check(true, 'Show the titler agent on Me lists it under Agents')
+  await tab(p, 'Me')
+  await showTitler.uncheck()
 
   // Connection banner: slow call, unreachable server (+ Retry), offline.
   const banner = p.locator('.net')

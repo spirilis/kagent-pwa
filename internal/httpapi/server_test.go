@@ -40,6 +40,12 @@ func (f *fakeController) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func newServer(t *testing.T, mode string) (http.Handler, *fakeController) {
 	t.Helper()
+	return newServerWith(t, mode, Server{})
+}
+
+// newServerWith is newServer with the settings in base (Version, Auth, Proxy and Asserter are filled in).
+func newServerWith(t *testing.T, mode string, base Server) (http.Handler, *fakeController) {
+	t.Helper()
 	hash, err := authn.HashPassword(pw)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +65,8 @@ func newServer(t *testing.T, mode string) (http.Handler, *fakeController) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return (&Server{Version: "test", Auth: auth, Proxy: proxy, Asserter: as}).Handler(), fc
+	base.Version, base.Auth, base.Proxy, base.Asserter = "test", auth, proxy, as
+	return base.Handler(), fc
 }
 
 func do(h http.Handler, method, path, token string, hdr map[string]string, body string) *httptest.ResponseRecorder {
@@ -201,5 +208,19 @@ func TestRouteLabelsAreBounded(t *testing.T) {
 	}
 	if testutil.ToFloat64(metrics.HTTPRequests.WithLabelValues("GET", "unmatched", "404")) < 1 {
 		t.Error("an unknown path is not counted as unmatched")
+	}
+}
+
+func TestInfoNamesTheTitlerAgent(t *testing.T) {
+	for _, agent := range []string{"", "chat-titler"} {
+		h, _ := newServerWith(t, "trusted-proxy", Server{Namespace: "kagent", TitlerAgent: agent})
+		rec := do(h, "GET", "/api/v1/info", "", nil, "")
+		var got map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got["titlerAgent"] != agent {
+			t.Errorf("titlerAgent = %v, want %q", got["titlerAgent"], agent)
+		}
 	}
 }

@@ -25,6 +25,13 @@ type Config struct {
 	// Namespace is the one namespace the app works in (agents, tools, egress policies, typed-in secrets).
 	Namespace string `yaml:"namespace"`
 	Kube      Kube   `yaml:"kube"`
+	Titler    Titler `yaml:"titler"`
+}
+
+// Titler names the agent that writes chat titles. The browser sends it the last exchanges of a chat and saves
+// its reply as the chat's name (SessionService/UpdateSessionName). Empty Agent turns titling off.
+type Titler struct {
+	Agent string `yaml:"agent"` // an Agent in Namespace
 }
 
 // Kube is the Kubernetes API, used only to write the Secrets behind typed-in egress credentials. Empty:
@@ -48,31 +55,19 @@ type Identity struct {
 	UserIDClaim string `yaml:"userIdClaim"` // the controller's server.auth.userIdClaim (default sub)
 	LocalIssuer string `yaml:"localIssuer"` // iss asserted for local users (default kagent-pwa)
 	Audience    string `yaml:"audience"`    // optional aud claim
+	// UserIDMap (insecure mode only) translates a signed-in user ("github:alice") to the X-User-Id sent for
+	// them, e.g. admin@kagent.dev, the controller's fallback for a kagent UI that sends no user id.
+	UserIDMap map[string]string `yaml:"userIdMap"`
 }
 
 // Auth is sign-in.
 type Auth struct {
-	DevNoAuth bool                 `yaml:"devNoAuth"` // local development only
-	Local     Local                `yaml:"local"`
-	OAuth     mcpconfig.AuthConfig `yaml:"oauth"`
-	// OAuthStore moves OAuth state (clients, sign-ins, tokens) out of oauth.storage.dbPath's BoltDB file, which
-	// one process at a time can open, into PostgreSQL that several replicas share.
-	OAuthStore OAuthStore `yaml:"oauthStore"`
-}
-
-// OAuthStore picks where OAuth state lives. With no postgres.dsnFile it stays in BoltDB.
-type OAuthStore struct {
-	Postgres Postgres `yaml:"postgres"`
-}
-
-// Postgres is the shared OAuth store (deploy/postgres/setup.sql creates the roles and the schema). The
-// connection strings are read from files (mounted Secrets).
-type Postgres struct {
-	DSNFile      string `yaml:"dsnFile"`      // the read/write login
-	Role         string `yaml:"role"`         // the role it assumes, e.g. kagent_pwa_readwrite
-	OwnerDSNFile string `yaml:"ownerDsnFile"` // optional: the login that runs migrations
-	OwnerRole    string `yaml:"ownerRole"`    // e.g. kagent_pwa_owner
-	Schema       string `yaml:"schema"`       // default kagent_pwa
+	DevNoAuth bool  `yaml:"devNoAuth"` // local development only
+	Local     Local `yaml:"local"`
+	// OAuth is generic-go-mcp's AuthConfig. Its storage holds OAuth state (clients, sign-ins, tokens): a BoltDB
+	// file one process opens (storage.dbPath, the default), or a directory several replicas share on one volume
+	// (storage.type file, storage.dir).
+	OAuth mcpconfig.AuthConfig `yaml:"oauth"`
 }
 
 // Local is optional username/password sign-in.
@@ -113,9 +108,9 @@ func Load(path string) (*Config, error) {
 	env("USER_ID_CLAIM", &c.Controller.Identity.UserIDClaim)
 	env("LOCAL_USERS_FILE", &c.Auth.Local.UsersFile)
 	env("SESSION_KEY_FILE", &c.Auth.Local.SessionKeyFile)
-	env("OAUTH_POSTGRES_DSN_FILE", &c.Auth.OAuthStore.Postgres.DSNFile)
 	env("NAMESPACE", &c.Namespace)
 	env("KUBE_URL", &c.Kube.URL)
+	env("TITLER_AGENT", &c.Titler.Agent)
 	if os.Getenv("KAGENT_PWA_DEV_NO_AUTH") == "true" {
 		c.Auth.DevNoAuth = true
 	}
@@ -124,9 +119,6 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Namespace == "" {
 		c.Namespace = "kagent"
-	}
-	if c.Auth.OAuthStore.Postgres.Schema == "" {
-		c.Auth.OAuthStore.Postgres.Schema = "kagent_pwa"
 	}
 	if c.Controller.Identity.Mode == "" {
 		c.Controller.Identity.Mode = "trusted-proxy"

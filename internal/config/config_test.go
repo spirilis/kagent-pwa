@@ -42,3 +42,38 @@ func TestREADMEExampleLoads(t *testing.T) {
 		t.Errorf("local = %+v", c.Auth.Local)
 	}
 }
+
+// The chart renders userIdMap keys with a colon (github:alice); they must decode as map keys.
+func TestUserIDMapLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	raw := "controller:\n  identity:\n    mode: insecure\n    userIdMap:\n      github:spirilis: admin@kagent.dev\n      local:bob: bob@example.com\n"
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := c.Controller.Identity.UserIDMap
+	if len(m) != 2 || m["github:spirilis"] != "admin@kagent.dev" || m["local:bob"] != "bob@example.com" {
+		t.Errorf("userIdMap = %v", m)
+	}
+}
+
+func TestTitlerAgentLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("titler:\n  agent: chat-titler\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Titler.Agent != "chat-titler" {
+		t.Errorf("titler.agent = %q", c.Titler.Agent)
+	}
+	t.Setenv("KAGENT_PWA_TITLER_AGENT", "other")
+	if c, _ = Load(path); c.Titler.Agent != "other" {
+		t.Errorf("KAGENT_PWA_TITLER_AGENT did not override: %q", c.Titler.Agent)
+	}
+}

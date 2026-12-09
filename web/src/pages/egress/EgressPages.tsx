@@ -1,10 +1,12 @@
 // Egress: the policy list (new first), a new policy, and one policy: its destinations (Save at the bottom),
-// the agents that use it (a switch each, saved on change), Delete, then the facts.
+// the agents that use it (a switch each, saved on change), Delete, then the facts. A policy swipes left/right to
+// the next/previous one in the list, except while its form holds unsaved changes.
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText, useAppNamespace, useInfo } from '../../api'
 import { Chevron, Plus, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
+import { Pager, PagerPos, neighbours, type Neighbours } from '../../components/Pager'
 import { useWrite } from '../../hooks'
 import type { AgentCR, EgressPolicyCR } from '../../kagentApi'
 import { useAgents } from '../chats/AgentsPage'
@@ -97,21 +99,23 @@ export function PolicyNewPage() {
 export function PolicyPage() {
   const { ns = '', name = '' } = useParams()
   const policy = usePolicy(ns, name)
+  const appNs = useAppNamespace()
+  const sib = neighbours((usePolicies().data ?? []).filter((p) => p.metadata.namespace === appNs).map((p) => p.metadata.name), name)
   return (
     <>
-      <TopBar back="/egress" backLabel="Egress" />
+      <TopBar back="/egress" backLabel="Egress"><PagerPos sib={sib} what="Policy" /></TopBar>
       {policy.error && (
         <>
           <section className="hero"><h1 className="title">{name}</h1></section>
           <section className="section"><p className="error">{errorText(policy.error)}</p></section>
         </>
       )}
-      {policy.data && <PolicyDetail key={`${ns}/${name}`} policy={policy.data} />}
+      {policy.data && <PolicyDetail key={`${ns}/${name}`} policy={policy.data} sib={sib} />}
     </>
   )
 }
 
-function PolicyDetail({ policy }: { policy: EgressPolicyCR }) {
+function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours }) {
   const navigate = useNavigate()
   const { toast } = useShell()
   const ns = policy.metadata.namespace ?? ''
@@ -140,7 +144,7 @@ function PolicyDetail({ policy }: { policy: EgressPolicyCR }) {
   const deprecated = (policy.spec.destinations ?? []).some((d) => d.authentication)
 
   return (
-    <>
+    <Pager sib={sib} to={(to) => `/egress/${ns}/${to}`} disabled={dirty} ignore="button, input, textarea, select, label">
       <section className="hero">
         <h1 className="title">{name}</h1>
         <p className="lede">{ns} · {plural(policy.spec.destinations?.length ?? 0, 'destination')} · used by {plural(users.length, 'agent')}</p>
@@ -204,7 +208,7 @@ function PolicyDetail({ policy }: { policy: EgressPolicyCR }) {
           {policy.metadata.resourceVersion && <><dt>version</dt><dd className="mono">{policy.metadata.resourceVersion}</dd></>}
         </dl>
       </section>
-    </>
+    </Pager>
   )
 }
 

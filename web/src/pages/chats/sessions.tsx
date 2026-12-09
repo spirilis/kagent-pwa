@@ -4,16 +4,66 @@ import { useQuery } from '@tanstack/react-query'
 import { errorText } from '../../api'
 import { Trash } from '../../components/Icons'
 import { useShell } from '../../components/Layout'
-import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
+import { A2AService } from '../../gen/a2a_pb'
+import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
 import { useWrite } from '../../hooks'
+import { tsDate } from '../../kagentApi'
 import { rpc } from '../../rpc'
 
-/** One agent's chats, in the order its page lists them. */
-export function useAgentSessions(namespace: string, name: string) {
+/** A chat with the time it was last used (ms): its newest turn, or when the session last changed. */
+export type Chat = Session & { lastActive: number }
+
+/** When each of an agent's chats last had a turn, by chat id. kagent moves a session's updatedAt only on lifecycle
+ * changes and renames, so the time a turn last changed state (its task's status timestamp) is what tracks use.
+ * A2A ListTasks without a context lists the tasks of all the caller's chats with the agent, 100 a page. */
+async function lastTurns(namespace: string, name: string): Promise<Map<string, number>> {
+  const last = new Map<string, number>()
+  let pageToken = ''
+  for (let i = 0; i < 50; i++) {
+    const r = await rpc(A2AService).listTasks({
+      tenant: `${namespace}/${name}`, pageSize: 100, pageToken, historyLength: 0, includeArtifacts: false,
+    })
+    for (const t of r.tasks) {
+      const at = tsDate(t.status?.timestamp)?.getTime() ?? 0
+      if (at > (last.get(t.contextId) ?? 0)) last.set(t.contextId, at)
+    }
+    if (!r.nextPageToken || r.nextPageToken === pageToken) break
+    pageToken = r.nextPageToken
+  }
+  return last
+}
+
+/** The caller's chats with one agent, or with every agent in a namespace, most recently used first. kagent lists
+ * sessions by id (oldest first, 100 a page), so every page is read, then each agent's turns, before sorting. */
+export async function listChats(of: { agent: { namespace: string; name: string } } | { namespace: string }): Promise<Chat[]> {
+  const agent = 'agent' in of ? of.agent : undefined
+  const sessions: Session[] = []
+  let pageToken = ''
+  for (let i = 0; i < 20; i++) {
+    const r = await rpc(SessionService).listSessions({ agent, page: { limit: 100, pageToken } })
+    sessions.push(...r.sessions)
+    pageToken = r.page?.nextPageToken ?? ''
+    if (!pageToken) break
+  }
+  const mine = 'namespace' in of ? sessions.filter((s) => s.agent?.ref?.namespace === of.namespace) : sessions
+  const agents = new Map(mine.map((s) => [`${s.agent?.ref?.namespace}/${s.agent?.ref?.name}`, s.agent?.ref]))
+  // A chat sorts by its newest turn. One with none (or whose agent cannot list its tasks) sorts by when it was
+  // made: not by updatedAt, which a rename moves, so titling a chat would bring it to the top.
+  const turns = await Promise.all([...agents.values()].map((ref) =>
+    ref ? lastTurns(ref.namespace, ref.name).catch(() => new Map<string, number>()) : new Map<string, number>()))
+  const last = new Map(turns.flatMap((m) => [...m]))
+  return mine
+    .map((s) => ({ ...s, lastActive: last.get(s.id) ?? tsDate(s.createdAt ?? s.updatedAt)?.getTime() ?? 0 }))
+    .sort((a, b) => b.lastActive - a.lastActive || (a.id < b.id ? 1 : -1))
+}
+
+/** One agent's chats, in the order its page lists them. `fresh` re-reads them each time a list page opens, so
+ * a chat just used moves to the top. */
+export function useAgentSessions(namespace: string, name: string, fresh = false) {
   return useQuery({
     queryKey: ['sessions', namespace, name],
-    queryFn: async () =>
-      (await rpc(SessionService).listSessions({ agent: { namespace, name }, page: { limit: 100 } })).sessions,
+    queryFn: () => listChats({ agent: { namespace, name } }),
+    refetchOnMount: fresh ? 'always' : true,
   })
 }
 

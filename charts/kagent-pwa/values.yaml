@@ -8,8 +8,8 @@
 # Sign-in must be configured: enable local (username/password) and/or oauth
 # below, or the render fails (the app refuses to start without sign-in).
 
-# One replica by default. Two or more need a shared OAuth store
-# (oauth.store: postgres) when OAuth is on; local sign-in works across
+# One replica by default. Two or more need a shared OAuth store when OAuth is
+# on (oauth.store: file with persistence.enabled); local sign-in works across
 # replicas as long as they share local.sessionKey. A PodDisruptionBudget is
 # rendered only when more than one replica runs.
 replicaCount: 1
@@ -48,6 +48,38 @@ controller:
     localIssuer: ""
     # Optional aud claim on the asserted JWT.
     audience: ""
+    # insecure mode only: X-User-Id translation, signed-in user -> controller user id.
+    # Keys are kagent-pwa user names ("github:<login>", "<oidc provider>:<sub>",
+    # "local:<username>"); users not listed keep their own id. Chats and schedules
+    # are per user in kagent: map yourself to the id a kagent UI that sends no
+    # X-User-Id files them under (the controller's fallback, admin@kagent.dev).
+    #   userIdMap:
+    #     github:alice: admin@kagent.dev
+    userIdMap: {}
+
+# Chat titles. After each turn the browser sends a chat's last few exchanges
+# to this agent and saves its one-line reply as the chat's name (kagent's
+# Session.name), so chats stop saying "Untitled chat". The agent and its own
+# chats are hidden in the app unless "Show the titler agent" is on (Me).
+titler:
+  enabled: false
+  # The Agent, in the app's namespace ("" = <fullname>-titler).
+  agentName: ""
+  # true: the chart makes the Agent. false: agentName names one you manage.
+  create: true
+  # The kagent Harness the Agent runs on (required with create).
+  harness: ""
+  # The ModelConfig it uses. A small, fast model is plenty for a title.
+  modelConfig: default-model-config
+  # Optionally make a ModelConfig just for the titler (named <agent>-model) and
+  # use it instead of modelConfig, e.g. a cheaper model with the same API key.
+  model:
+    create: false
+    provider: Anthropic
+    model: claude-haiku-5-5
+    # Secret (in the app's namespace) and key holding the provider's API key.
+    apiKeySecret: ""
+    apiKeySecretKey: ""
 
 # Username/password sign-in. Users are `name:<bcrypt>` lines made with
 #   printf '%s\n' 'a long password' | kagent-pwa hash-password | sed 's/^/alice:/'
@@ -94,42 +126,26 @@ oauth:
   #    - { provider: github, orgs: [my-org] }
   #    - { provider: corp, emailDomains: [example.com] }
 
-  # Where OAuth state lives (clients, sign-ins, users, tokens): bolt or postgres.
-  #   bolt      a BoltDB file one process opens: one replica only. On an
-  #             emptyDir by default (everyone signs in again after a restart),
-  #             or on a PVC with persistence.enabled.
-  #   postgres  shared by every replica; see postgres below.
+  # Where OAuth state lives (clients, sign-ins, users, tokens): bolt or file.
+  #   bolt  a BoltDB file one process opens: one replica only.
+  #   file  generic-go-mcp's file store: a directory of small JSON files that
+  #         every replica opens at once (no locks, no database). The way to run
+  #         several replicas: with persistence.enabled they share one volume.
+  # Either one lives on an emptyDir by default (everyone signs in again after
+  # a restart), or on a PVC with persistence.enabled. Switching stores starts
+  # empty: clients register again and users sign in once more.
   store: bolt
   bolt:
     dbPath: /var/lib/kagent-pwa/oauth.db
-  postgres:
-    # The schema, and the role every runtime connection switches to (SET ROLE),
-    # as made by deploy/postgres/setup.sql (e.g. kagent_pwa_readwrite). Empty
-    # role: the login's own.
-    schema: kagent_pwa
-    role: ""
-    # Migrations run as this role over ownerDsn. Leave both empty and the
-    # runtime connection migrates (simple setups).
-    ownerRole: ""
-    # Secret values (keys `postgres-dsn` and `postgres-owner-dsn`), e.g.
-    #   postgresql://USER:PW@db-rw.kagent:5432/kagent?sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
-    # Ignored when existingSecret is set. There, postgres-dsn is required and
-    # postgres-owner-dsn is used when ownerRole is set.
-    dsn: ""
-    ownerDsn: ""
-    # Mount only the CA certificate of a Secret (e.g. CNPG's db-server-tls,
-    # which also holds the server's private key) for sslrootcert.
-    ca:
-      secretName: ""
-      key: ca.crt
-      mountPath: /run/postgres-ca
+  file:
+    # Created at start. The volume is mounted on its parent directory.
+    dir: /var/lib/kagent-pwa/oauth
 
 # Use a pre-existing Secret for every credential instead of the chart-managed
 # one (takes precedence; the values above marked "Secret values" are then
 # ignored). Its keys, each needed only when its feature is on:
 #   session-key, users                        local sign-in
 #   <provider>-client-id, <provider>-client-secret   each OAuth provider
-#   postgres-dsn, postgres-owner-dsn           oauth.store postgres
 # The chart cannot checksum it: after changing it, run
 #   kubectl rollout restart deployment/<fullname>
 existingSecret: ""
@@ -137,16 +153,31 @@ existingSecret: ""
 # Extra environment variables (name/value or valueFrom entries).
 env: []
 
-# --- Persistence (bolt OAuth store only) -------------------------------------
-# Keeps the BoltDB file across restarts. One replica only; the Deployment then
-# uses the Recreate strategy so two pods never open the file.
+# --- Persistence (the OAuth store) -------------------------------------------
+# Keeps the OAuth store (oauth.store) across restarts on a PVC.
+#   bolt  one replica; the Deployment uses Recreate so two pods never open the
+#         file.
+#   file  any number of replicas, all mounting this one volume:
+#         - ReadWriteMany (NFS, CephFS, EFS) across nodes. On NFS, mount with
+#           lookupcache=positive (the StorageClass's mountOptions): the default
+#           also caches "no such file", so a replica may miss a record another
+#           replica just wrote for up to a minute.
+#         - ReadWriteOnce works only while every pod runs on the volume's node
+#           (a single-node cluster, or local-path, whose volumes pin pods to
+#           their node).
+#         Every replica must run as the same UID (podSecurityContext.runAsUser):
+#         the files are 0600 in 0700 directories.
+#   With any access mode but ReadWriteMany the Deployment uses Recreate, so a
+#   rollout never waits on a volume that won't attach to a second node.
 persistence:
   enabled: false
-  # Mount an existing PVC instead of creating one.
+  # Mount an existing PVC instead of creating one. Set accessMode below to the
+  # claim's own mode: the rollout strategy follows it.
   existingClaim: ""
   size: 1Gi
   # "" uses the cluster's default StorageClass.
   storageClassName: ""
+  # ReadWriteOnce, ReadWriteMany or ReadWriteOncePod (one pod only).
   accessMode: ReadWriteOnce
   # e.g. helm.sh/resource-policy: keep
   annotations: {}
@@ -250,7 +281,8 @@ dnsEndpoint:
           - myhost.example.com
 
 # --- Scaling & availability --------------------------------------------------
-# Autoscaling means more than one replica: OAuth then needs oauth.store postgres.
+# Autoscaling means more than one replica: OAuth then needs oauth.store file
+# with persistence.enabled.
 autoscaling:
   enabled: false
   minReplicas: 2
@@ -272,7 +304,7 @@ resources:
 
 # The image is distroless static:nonroot (uid/gid 65532). The root filesystem
 # is read-only; the writable mounts are a scratch emptyDir at /tmp and, for
-# the bolt OAuth store, the database directory. fsGroup makes a PVC writable.
+# the OAuth store, its directory. fsGroup makes a PVC writable.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532

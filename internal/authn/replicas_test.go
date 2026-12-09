@@ -25,30 +25,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/spirilis/generic-go-mcp/auth"
 	mcpconfig "github.com/spirilis/generic-go-mcp/config"
 
 	"github.com/spirilis/kagent-pwa/internal/identity"
-	"github.com/spirilis/kagent-pwa/internal/oauthstore"
 )
 
 // Two replicas behind one address, every request going to the other replica than the one before: the whole
 // OAuth code flow (dynamic client, provider sign-in, consent, code, token, refresh) crosses replicas at every
-// hop, and works only because they share the PostgreSQL store. The same flow on two BoltDB files fails.
-// Needs `make test-postgres`.
+// hop, and works only because they share generic-go-mcp's file store: one directory (the volume every pod
+// mounts), opened by each replica on its own. The same flow on two BoltDB files fails.
 func TestTwoReplicasShareOAuth(t *testing.T) {
-	pg := pgConfig(t)
-	clearStore(t, pg)
+	dir := t.TempDir()
 	idp := newIdP(t)
 	stores := [2]*flaky{}
 	front := newFront(t, func(issuer string, i int) http.Handler {
-		s, err := oauthstore.Open(context.Background(), pg)
+		s, err := auth.NewFileStorage(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		stores[i] = &flaky{Storage: s}
-		return newReplica(t, issuer, idp, stores[i], "")
+		return newReplica(t, issuer, idp, stores[i], mcpconfig.StorageConfig{})
 	})
 
 	tok, err := codeFlow(front)
@@ -109,11 +106,37 @@ func TestTwoReplicasShareOAuth(t *testing.T) {
 	}
 }
 
+// As deployed: nothing but auth.oauth.storage {type: file, dir} in each replica's config (the chart's ConfigMap),
+// so generic-go-mcp opens the store itself.
+func TestTwoReplicasShareOAuthFromConfig(t *testing.T) {
+	storage := mcpconfig.StorageConfig{Type: "file", Dir: t.TempDir() + "/oauth"} // created at start
+	idp := newIdP(t)
+	front := newFront(t, func(issuer string, _ int) http.Handler {
+		return newReplica(t, issuer, idp, nil, storage)
+	})
+	tok, err := codeFlow(front)
+	if err != nil {
+		t.Fatalf("code flow across replicas: %v\nhops: %s", err, front.hops())
+	}
+	next, code, body := refreshGrant(front, tok)
+	if code != http.StatusOK {
+		t.Fatalf("refresh = %d %s", code, body)
+	}
+	for range 2 {
+		if code, body := whoami(front, next.Access); code != http.StatusOK || !strings.Contains(body, "alice") {
+			t.Fatalf("whoami with the refreshed token = %d %s", code, body)
+		}
+	}
+	if fi, err := os.Stat(storage.Dir); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("store directory: %v, %v; want a 0700 directory", fi, err)
+	}
+}
+
 // The negative control: each replica on its own BoltDB file cannot complete a sign-in that crosses them.
 func TestTwoReplicasOnBoltCannotShareOAuth(t *testing.T) {
 	idp := newIdP(t)
 	front := newFront(t, func(issuer string, i int) http.Handler {
-		return newReplica(t, issuer, idp, nil, fmt.Sprintf("%s/oauth-%d.db", t.TempDir(), i))
+		return newReplica(t, issuer, idp, nil, mcpconfig.StorageConfig{DBPath: fmt.Sprintf("%s/oauth-%d.db", t.TempDir(), i)})
 	})
 	if _, err := codeFlow(front); err == nil {
 		t.Fatalf("the code flow worked across two BoltDB replicas; the two-replica test proves nothing\nhops: %s", front.hops())
@@ -124,56 +147,14 @@ func TestTwoReplicasOnBoltCannotShareOAuth(t *testing.T) {
 
 // --- The deployment under test ---
 
-func pgConfig(t *testing.T) oauthstore.Config {
-	t.Helper()
-	dsn := os.Getenv("KAGENT_PWA_TEST_POSTGRES")
-	if dsn == "" {
-		t.Skip("KAGENT_PWA_TEST_POSTGRES is not set (make test-postgres)")
-	}
-	return oauthstore.Config{DSN: dsn, Role: "kagent_pwa_readwrite", OwnerDSN: os.Getenv("KAGENT_PWA_TEST_POSTGRES_OWNER"),
-		OwnerRole: "kagent_pwa_owner", Schema: "kagent_pwa"}
-}
-
-// clearStore empties the store's tables (other packages' tests leave users whose issuers would stop the start).
-func clearStore(t *testing.T, cfg oauthstore.Config) {
-	t.Helper()
-	s, err := oauthstore.Open(context.Background(), cfg) // migrates
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, cfg.DSN)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "SELECT set_config('role', $1, false), set_config('search_path', $2, false)", cfg.Role, cfg.Schema); err != nil {
-		t.Fatal(err)
-	}
-	rows, err := conn.Query(ctx, "SELECT tablename FROM pg_tables WHERE schemaname = $1 AND tablename <> 'schema_migrations'", cfg.Schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tb := range tables {
-		if _, err := conn.Exec(ctx, "DELETE FROM "+pgx.Identifier{tb}.Sanitize()); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // flaky is the store with an outage switch: while down, the reads a signed-in client depends on fail like a
-// database that went away.
+// shared volume that went away.
 type flaky struct {
 	auth.Storage
 	down atomic.Bool
 }
 
-var errDown = errors.New("dial tcp 10.0.0.1:5432: connect: connection refused")
+var errDown = errors.New("open /var/lib/kagent-pwa/oauth/tokens/0a1b: stale NFS file handle")
 
 func (f *flaky) GetAccessToken(ctx context.Context, tok string) (*auth.AccessToken, error) {
 	if f.down.Load() {
@@ -219,8 +200,8 @@ var (
 	smokeHash  = sync.OnceValues(func() (string, error) { return HashPassword("smoke-password-0123") })
 )
 
-// newReplica is one kagent-pwa's sign-in routes plus a whoami, on store (nil: BoltDB at dbPath).
-func newReplica(t *testing.T, issuer string, idp *idp, store auth.Storage, dbPath string) http.Handler {
+// newReplica is one kagent-pwa's sign-in routes plus a whoami, on store (nil: the one storage configures).
+func newReplica(t *testing.T, issuer string, idp *idp, store auth.Storage, storage mcpconfig.StorageConfig) http.Handler {
 	t.Helper()
 	hash, err := smokeHash()
 	if err != nil {
@@ -229,7 +210,7 @@ func newReplica(t *testing.T, issuer string, idp *idp, store auth.Storage, dbPat
 	cfg := mcpconfig.AuthConfig{
 		Enabled: true,
 		Issuer:  issuer,
-		Storage: mcpconfig.StorageConfig{DBPath: dbPath},
+		Storage: storage,
 		Providers: []mcpconfig.ProviderConfig{{Name: "corp", Type: mcpconfig.ProviderTypeOIDC, DisplayName: "Corp",
 			IssuerURL: idp.srv.URL, ClientID: idp.clientID, ClientSecret: "idp-secret"}},
 		Access: &mcpconfig.AccessConfig{Rules: []mcpconfig.AccessRule{{Provider: "corp", Groups: []string{"staff"}}}},

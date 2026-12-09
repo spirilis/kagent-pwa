@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { errorText } from '../../api'
 import { TopBar, useShell } from '../../components/Layout'
+import { Pager, PagerPos, type Neighbours } from '../../components/Pager'
 import type { ToolServer } from '../../gen/kagent/api/v1/tools_pb'
 import { useWrite } from '../../hooks'
 import type { ToolBinding } from '../../kagentApi'
@@ -130,7 +131,11 @@ function BindingCard({ server, target }: { server: ToolServer; target: BindingsT
 }
 
 /** Page frame shared by the template and inline-agent editors. */
-export function BindingsPage({ title, lede, warning, error, target, facts }: {
+export function BindingsPage({ title, lede, warning, error, target, facts, sib, to, what }: {
+  /** Its section of the Tools list, to swipe through. */
+  sib: Neighbours
+  to: (name: string) => string
+  what: string
   title: string
   lede: ReactNode
   warning?: string
@@ -140,15 +145,17 @@ export function BindingsPage({ title, lede, warning, error, target, facts }: {
 }) {
   return (
     <>
-      <TopBar back="/tools" backLabel="Tools" />
-      <section className="hero">
-        <h1 className="title">{title}</h1>
-        <p className="lede">{lede}</p>
-        {warning && <p className="te-warn" role="note">{warning}</p>}
-      </section>
-      {error != null && <section className="section"><p className="error">{errorText(error)}</p></section>}
-      {target && <BindingsEditor target={target} />}
-      {facts && <section className="section facts">{facts}</section>}
+      <TopBar back="/tools" backLabel="Tools"><PagerPos sib={sib} what={what} /></TopBar>
+      <Pager sib={sib} to={to} ignore="button, input, textarea, select, label">
+        <section className="hero">
+          <h1 className="title">{title}</h1>
+          <p className="lede">{lede}</p>
+          {warning && <p className="te-warn" role="note">{warning}</p>}
+        </section>
+        {error != null && <section className="section"><p className="error">{errorText(error)}</p></section>}
+        {target && <BindingsEditor target={target} />}
+        {facts && <section className="section facts">{facts}</section>}
+      </Pager>
     </>
   )
 }

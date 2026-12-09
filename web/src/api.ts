@@ -59,6 +59,8 @@ export interface Info {
   namespace: string
   /** Whether the server can write typed-in egress credentials to a Secret (it needs the Kubernetes API). */
   manualSecrets: boolean
+  /** The agent (in namespace) that writes chat titles; empty when titling is off. */
+  titlerAgent?: string
 }
 
 /** Which keys of a policy's <policy>-userui-manual Secret hold a value; values never come back. */

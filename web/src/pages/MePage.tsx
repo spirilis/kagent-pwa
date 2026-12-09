@@ -4,10 +4,12 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type Info } from '../api'
 import { TopBar, useControllerVersion } from '../components/Layout'
 import { ThemeSwitch } from '../components/ThemeSwitch'
+import { setShowTitler, useShowTitler } from './chats/titler'
 
 export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void }) {
   const me = useQuery({ queryKey: ['whoami'], queryFn: api.whoami })
   const version = useControllerVersion()
+  const showTitler = useShowTitler()
   const u = me.data?.user
   const c = me.data?.controller
   return (
@@ -36,7 +38,8 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
           <p className="eyebrow">How kagent knows you</p>
           <dl className="kv">
             <dt>user id</dt><dd className="mono">{c.userId}</dd>
-            <dt>asserted as</dt><dd>{c.mode === 'insecure' ? 'x-user-id header'
+            <dt>asserted as</dt><dd>{c.userIdFrom === 'map' ? 'x-user-id header, translated (userIdMap)'
+              : c.mode === 'insecure' ? 'x-user-id header'
               : c.userIdFrom === c.userIdClaim ? `JWT claim ${c.userIdClaim}`
                 : `JWT claim ${c.userIdFrom} (you have no ${c.userIdClaim} claim)`}</dd>
             <dt>issuer</dt><dd className="mono">{u?.issuer}</dd>
@@ -49,6 +52,17 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
       <section className="section">
         <ThemeSwitch />
       </section>
+      {info.titlerAgent && (
+        <section className="section">
+          <label className="check">
+            <input type="checkbox" role="switch" className="switch" checked={showTitler}
+              onChange={(e) => setShowTitler(e.target.checked)} />
+            Show the titler agent
+          </label>
+          <p className="hint">{info.titlerAgent} names your chats after each turn. It and its own chats are
+            hidden from the lists unless this is on (on this device).</p>
+        </section>
+      )}
       <section className="section facts">
         <dl className="kv">
           <dt>signed in with</dt><dd>{u?.provider}</dd>

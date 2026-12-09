@@ -33,7 +33,7 @@ type Options struct {
 	OAuth *mcpconfig.AuthConfig
 	// UIClientID is the PWA's public OAuth client; it is registered with redirect <issuer>/ui/callback.
 	UIClientID string
-	// OAuthStore replaces generic-go-mcp's BoltDB file (oauth.storage.dbPath) with a store that replicas share.
+	// OAuthStore replaces the store oauth.storage configures (tests use it to inject faults).
 	// New takes it over: the OAuth service closes it, and New closes it when OAuth is off or New fails first.
 	OAuthStore auth.Storage
 

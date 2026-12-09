@@ -109,6 +109,8 @@ export const IDS = {
 } as const;
 
 /** An agent (with a chat and a schedule) outside the app's namespace: the UI must not show any of it. */
+/** Writes chat titles (the server's titlerAgent in make dev / ui-test); answers with a title, no tools. */
+export const TITLER_AGENT = "chat-titler";
 export const OTHER_NAMESPACE = "team-b";
 export const OTHER_AGENT = "team-b-agent";
 
@@ -304,6 +306,14 @@ function seedResources(): void {
       egressPolicyRefs: [{ name: "github-api" }],
     }),
     agent("support-triage", "5b0c4a1e-1d2f-4e3a-9b8c-000000000003", { template: { ref: { name: "support-triage" } }, harnessRef: { name: "support-triage" } }, false),
+    agent(TITLER_AGENT, "5b0c4a1e-1d2f-4e3a-9b8c-000000000006", {
+      template: { inline: {
+        modelConfig: { name: MODEL_CONFIG },
+        description: "Names chats: replies with a short title for the conversation it is given.",
+        systemPrompt: "Reply with only a title of under 10 words for the conversation you are given.",
+      } },
+      harnessRef: { name: "k8s-agent" },
+    }),
     agent(LONG_AGENT_NAME, "5b0c4a1e-1d2f-4e3a-9b8c-000000000004", { template: { ref: { name: "incident-coordinator" } }, harnessRef: { name: "k8s-agent" } }),
   ]) state.agents.set(refKey(NAMESPACE, a.metadata.name), a);
   const other = agent(OTHER_AGENT, "5b0c4a1e-1d2f-4e3a-9b8c-000000000005", { template: { ref: { name: "k8s-agent" } }, harnessRef: { name: "k8s-agent" } });

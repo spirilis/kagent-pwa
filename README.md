@@ -10,6 +10,8 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
 - **Egress**: EgressPolicies, including credentials typed straight into the form (see below).
 - **Me**: who you are, and the theme (System, Light or Dark, saved per device).
 
+Chats are titled for you after each turn (see [Chat titles](#chat-titles)); tap a chat's title to rename it.
+
 Everything happens in one namespace, `kagent` by default (`namespace` in the config).
 
 One Go binary serves the UI at `/ui/` and brokers the controller's gRPC-Web API under `/api`. There is no nginx and
@@ -52,6 +54,13 @@ oauth2-proxy):
 **Set `controller.identity.userIdClaim` to the controller's `server.auth.userIdClaim`.** When both use the same
 IdP, a user's sessions and schedules then match the ones they own in kagent's own UI. Local users get
 `iss: kagent-pwa` (`controller.identity.localIssuer`) and `sub: <username>`.
+
+**A kagent UI that sends no user id** (insecure mode with no `X-User-Id`, as on linode) files everything under
+the controller's fallback user, `admin@kagent.dev`. kagent lists chats and schedules per user, so kagent-pwa would
+see none of them. Translate users with `controller.identity.userIdMap`. Each key is a kagent-pwa user name
+(`github:<login>`, `<oidc provider>:<sub>`, `local:<username>`) and its value the `X-User-Id` sent for them, e.g.
+`github:spirilis: admin@kagent.dev`. Users not listed keep their own id. This works in insecure mode only, and the
+Me page says when a user is translated.
 
 The JWT is HMAC-signed with a random per-process key. The controller does not verify it in trusted-proxy mode,
 because it trusts the network path. So the controller must be reachable only from trusted proxies; enforce that
@@ -108,6 +117,27 @@ the first action that should need the user's own RoleBinding: a SubjectAccessRev
 `secrets` in the namespace, as the user) before the write. The endpoint already goes through the same
 `Authorizer` hook as the RPCs.
 
+## Chat titles
+
+kagent stores one display name per chat (`Session.name`, in its database) and never fills it in, so every chat
+would say "Untitled chat". kagent-pwa names them with a **titler agent**: an ordinary kagent Agent with no tools,
+so its model, credentials and egress are kagent's own.
+
+- When a turn finishes, the browser reads the chat's last 3 exchanges back from kagent (text only, about 4 KB at
+  most) and sends them to the titler, with the chat's current title. It saves the reply, cleaned to one line of
+  at most 10 words, with `SessionService/UpdateSessionName` as the signed-in user (only a chat's owner may
+  rename it). The title follows the chat as it moves on.
+- Chats with no name (older ones, scheduled runs) are titled when a list shows them, three per list view.
+- Every call to an agent is a turn in some chat, and a new chat starts a runtime. So each user keeps one
+  titler chat ("Chat titles") with a turn per title, replaced after 20 turns so its history stays short.
+- The titler agent and its chats are hidden from the app's lists. **Show the titler agent** on Me (per device)
+  lists them. kagent's own UI shows them as usual.
+- Titling runs in the browser: a chat is titled while the app is open, one title at a time per tab.
+
+Turn it on in the chart (`titler.enabled`, `titler.harness`, and a ModelConfig: `titler.modelConfig`, or
+`titler.model.create` to make a cheaper one just for titles). Without the chart, name an existing Agent in the
+app's namespace with `titler.agent` (or `KAGENT_PWA_TITLER_AGENT`); empty turns titling off.
+
 ## Configuration
 
 `kagent-pwa serve --config /etc/kagent-pwa/config.yaml` (or `KAGENT_PWA_CONFIG`):
@@ -116,6 +146,8 @@ the first action that should need the user's own RoleBinding: a SubjectAccessRev
 listen: ":8080"
 metricsListen: ":9090"
 namespace: kagent                # the one namespace the app works in
+titler:
+  agent: kagent-pwa-titler       # optional: the agent that titles chats (see Chat titles)
 controller:
   url: http://kagent-controller.kagent:8083
   identity:
@@ -129,7 +161,7 @@ auth:
   oauth:                         # optional; generic-go-mcp's AuthConfig
     enabled: true
     issuer: https://kagent.example.com
-    storage: { dbPath: /var/lib/kagent-pwa/oauth.db }
+    storage: { dbPath: /var/lib/kagent-pwa/oauth.db }  # or { type: file, dir: /var/lib/kagent-pwa/oauth }
     providers:
       - name: github
         type: github
@@ -154,7 +186,7 @@ The OAuth apps' callback is `<issuer>/callback`. The UI registers itself as the 
 `kagent-pwa-ui` with redirect `<issuer>/ui/callback`.
 
 Environment overrides: `KAGENT_PWA_LISTEN`, `_METRICS_LISTEN`, `_CONTROLLER_URL`, `_IDENTITY_MODE`,
-`_USER_ID_CLAIM`, `_LOCAL_USERS_FILE`, `_SESSION_KEY_FILE`, `_NAMESPACE` and `_KUBE_URL`. `KAGENT_PWA_DEV_NO_AUTH=true` is for local
+`_USER_ID_CLAIM`, `_LOCAL_USERS_FILE`, `_SESSION_KEY_FILE`, `_NAMESPACE`, `_KUBE_URL` and `_TITLER_AGENT`. `KAGENT_PWA_DEV_NO_AUTH=true` is for local
 development only.
 
 To add a local user (the password needs at least 12 characters):
@@ -192,35 +224,52 @@ The OAuth store (`oauth.store`) decides how far it scales:
 | `oauth.store` | Replicas | Notes |
 |---|---|---|
 | `bolt` (default) | 1 | A BoltDB file on an emptyDir (everyone signs in again after a restart), or on a PVC with `persistence.enabled` (Recreate) |
-| `postgres` | 1 or more | Shared by every replica. A PodDisruptionBudget (`minAvailable: 1`) renders when more than one replica runs |
+| `file` | 1 or more | generic-go-mcp's file store at `oauth.file.dir`: one small JSON file per record, written to a temporary file and renamed into place, so every replica can open the directory at once with no locks and no database. More than one replica needs `persistence.enabled`, so that they all mount one volume. A PodDisruptionBudget (`minAvailable: 1`) renders when more than one replica runs |
 
-**linode** (Gateway `spirilis/nginx`, PostgreSQL on the kagent CNPG cluster `db`, two replicas):
+The volume for `file` with several replicas:
 
-1. Run `deploy/postgres/setup.sql` once on the CNPG cluster `db` (database `kagent`), as the superuser. It makes
-   the `kagent_pwa` schema, the NOLOGIN roles `kagent_pwa_owner` and `kagent_pwa_readwrite`, and their login
-   users; the usage line is at the top of the file.
-2. Create a GitHub OAuth app with callback e.g. `https://kagent-pwa.example.com/callback` (in general
+- `ReadWriteMany` (NFS, CephFS, EFS) works across nodes. On NFS, mount with `lookupcache=positive` (the
+  StorageClass's `mountOptions`). The default also caches "no such file", so one replica can miss a record that
+  another just wrote for up to a minute; in practice that means a consent screen shown a second time.
+- `ReadWriteOnce` works only while every pod runs on the volume's node. That holds on a single-node cluster, and
+  with `local-path`, whose volumes pin pods to their node.
+- Every replica must run as the same UID (the chart pins 65532): the files are `0600` in `0700` directories.
+- With any access mode but `ReadWriteMany` the Deployment uses Recreate, so a rollout never waits for a volume
+  that won't attach to a second node.
+
+Switching stores starts empty: there is no migration, so OAuth clients register again and users sign in once
+more.
+
+Moving an existing release from RollingUpdate to Recreate (for example by turning on `persistence`) fails
+with `spec.strategy.rollingUpdate: Forbidden`. Helm applies server-side, and the API server's defaulted
+`rollingUpdate` belongs to no field manager, so the apply never removes it. Clear it once, then upgrade:
+
+```sh
+kubectl -n kagent patch deployment kagent-pwa --type=json \
+  -p '[{"op":"replace","path":"/spec/strategy","value":{"type":"Recreate"}}]'
+```
+
+**linode** (Gateway `spirilis/nginx`, the file store on a `local-path` PVC, one replica):
+
+1. Create a GitHub OAuth app with callback e.g. `https://kagent-pwa.example.com/callback` (in general
    `https://<host>/callback`).
-3. Create the Secret the values file names (`existingSecret: kagent-pwa-credentials`). Its keys are
-   `github-client-id`, `github-client-secret`, `postgres-dsn` and `postgres-owner-dsn` (plus `session-key` and
-   `users` if you turn on local sign-in):
+2. Create the Secret the values file names (`existingSecret: kagent-pwa-credentials`). Its keys are
+   `github-client-id` and `github-client-secret` (plus `session-key` and `users` if you turn on local sign-in):
 
    ```sh
    kubectl -n kagent create secret generic kagent-pwa-credentials \
-     --from-literal=github-client-id='Ov23li...' --from-literal=github-client-secret='...' \
-     --from-literal=postgres-dsn='postgresql://kagent_pwa_readwrite_user:PW@db-rw.kagent:5432/kagent?sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt' \
-     --from-literal=postgres-owner-dsn='postgresql://kagent_pwa_owner_user:PW@db-rw.kagent:5432/kagent?sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt'
+     --from-literal=github-client-id='Ov23li...' --from-literal=github-client-secret='...'
    ```
 
-   The chart mounts only `ca.crt` of CNPG's `db-server-tls` at `/run/postgres-ca`. After changing this Secret,
-   `kubectl -n kagent rollout restart deployment/kagent-pwa`: the chart can't checksum a Secret it doesn't own.
-4. Set the admitted GitHub users (`oauth.access.rules`) in `deploy/values-linode.yaml`, then install:
+   After changing this Secret, `kubectl -n kagent rollout restart deployment/kagent-pwa`: the chart can't
+   checksum a Secret it doesn't own.
+3. Set the admitted GitHub users (`oauth.access.rules`) in `deploy/values-linode.yaml`, then install:
 
    ```sh
    helm install kagent-pwa ./charts/kagent-pwa -n kagent -f deploy/values-linode.yaml
    ```
 
-5. Once the Certificate is Ready, append `kagent-pwa-tls` (namespace `kagent`) to the Gateway's `https`
+4. Once the Certificate is Ready, append `kagent-pwa-tls` (namespace `kagent`) to the Gateway's `https`
    listener. NOTES prints the JSON patch (the same one as `~/k8s/kagent-linode/expose-gateway.sh`, plus the
    Secret's namespace, which the ReferenceGrant allows).
 
@@ -247,8 +296,7 @@ Keep the session key: a new one signs everyone out. The Ingress keeps streamed c
 | `make dev` | Runs the fake controller plus the server at http://127.0.0.1:18080/ui/; sign in as `smoke` / `smoke-test-password-0123` |
 | `make phone` | `make dev`, published on your LAN for a real phone (below) |
 | `make ui-test` | The browser smoke test: Galaxy S26 Ultra, 1440 px and 2560 px, run against the real server and the fake controller in the Playwright image, on their own ports (28080/28083), so it works while `make dev` is up. Screenshots, light and dark, land in `web/e2e-shots/` |
-| `make test vet` | Go tests, the typed-in key check (`npm run egress:check`), and vet |
-| `make test-postgres` | The PostgreSQL OAuth store in a throwaway `postgres:17-alpine` on :25432. `deploy/postgres/setup.sql` makes the roles. It runs generic-go-mcp's storage conformance suite, then a two-replica sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail. `TEST_FLAGS=-race` passes flags through |
+| `make test vet` | Go tests, the typed-in key check (`npm run egress:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
 | `npm --prefix web run fake:selftest` | Checks the fake controller against a running instance |
 | `make sync` | Re-vendors kagent's generated clients and its conversation layer from `../kagent/kagent` (`KAGENT_SRC=…`) |
 
@@ -277,5 +325,7 @@ commit; don't edit them here. The small hand-written shims next to them (`transp
 - Typed-in credentials are written with the server's ServiceAccount, not as the user (see Future RBAC).
 - The namespace focus filters what the screens list; it is not isolation. A link to another namespace's
   agent or chat still opens, as far as the controller allows.
+- Titles follow each chat's latest turn, so a name typed by hand (here or in kagent's UI) is replaced after the
+  next finished turn. kagent has nowhere to record that a name was chosen by hand.
 - A chat that was streaming while the phone slept reloads its transcript when the app is visible again. It
   does not re-attach to the live stream.

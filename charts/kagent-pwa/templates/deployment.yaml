@@ -1,6 +1,6 @@
 {{- include "kagent-pwa.validate" . }}
 {{- $secretName := include "kagent-pwa.secretName" . }}
-{{- $pgCA := and (include "kagent-pwa.postgresStore" .) .Values.oauth.postgres.ca.secretName }}
+{{- $dataDir := include "kagent-pwa.oauthDataDir" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,9 +11,10 @@ spec:
   {{- if not .Values.autoscaling.enabled }}
   replicas: {{ .Values.replicaCount }}
   {{- end }}
-  {{- if and .Values.persistence.enabled (include "kagent-pwa.boltStore" .) }}
-  # One BoltDB writer on a ReadWriteOnce volume: the old pod must be gone
-  # before the new one opens the file.
+  {{- if include "kagent-pwa.recreate" . }}
+  # The old pod must be gone before the new one starts: a BoltDB file has one
+  # writer, and a volume that isn't ReadWriteMany may not attach to a second
+  # node.
   strategy:
     type: Recreate
   {{- end }}
@@ -92,14 +93,9 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
-            {{- if include "kagent-pwa.boltStore" . }}
+            {{- if $dataDir }}
             - name: oauth-data
-              mountPath: {{ dir .Values.oauth.bolt.dbPath }}
-            {{- end }}
-            {{- if $pgCA }}
-            - name: postgres-ca
-              mountPath: {{ .Values.oauth.postgres.ca.mountPath }}
-              readOnly: true
+              mountPath: {{ $dataDir }}
             {{- end }}
       volumes:
         - name: config
@@ -112,7 +108,7 @@ spec:
         {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- if include "kagent-pwa.boltStore" . }}
+        {{- if $dataDir }}
         - name: oauth-data
           {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
@@ -122,16 +118,6 @@ spec:
           # is replaced, and everyone signs in again.
           emptyDir: {}
           {{- end }}
-        {{- end }}
-        {{- if $pgCA }}
-        # Only the CA certificate: the source Secret (e.g. CNPG's
-        # db-server-tls) also holds the server's private key.
-        - name: postgres-ca
-          secret:
-            secretName: {{ .Values.oauth.postgres.ca.secretName }}
-            items:
-              - key: {{ .Values.oauth.postgres.ca.key }}
-                path: {{ .Values.oauth.postgres.ca.key }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:

@@ -39,8 +39,10 @@ type Asserter struct {
 	UserIDClaim string        // must equal the controller's server.auth.userIdClaim; default "sub"
 	TTL         time.Duration // JWT lifetime; default 5m
 	Audience    string        // optional aud claim
-	key         []byte
-	now         func() time.Time
+	// UserIDMap, insecure mode only: the X-User-Id for a signed-in user, by identity.User.Name (see UseUserIDMap).
+	UserIDMap map[string]string
+	key       []byte
+	now       func() time.Time
 }
 
 // New validates the mode and makes a fresh signing key.
@@ -87,6 +89,27 @@ func (a *Asserter) Claims(u identity.User) map[string]any {
 	return c
 }
 
+// UseUserIDMap translates users to controller user ids: each key is a signed-in user's name
+// ("github:alice", "corp:00u1", "local:bob") and its value the X-User-Id sent for them; users not in the map keep
+// their own id. Chats and schedules are per user in kagent, so this lines a user up with what a kagent UI that
+// sends no X-User-Id filed under the controller's fallback (admin@kagent.dev), or under another id. Insecure
+// mode only: a trusted-proxy JWT keeps the real identity.
+func (a *Asserter) UseUserIDMap(m map[string]string) error {
+	if len(m) == 0 {
+		return nil
+	}
+	if a.Mode != ModeInsecure {
+		return fmt.Errorf("controller.identity.userIdMap needs mode %q (the mode is %q)", ModeInsecure, a.Mode)
+	}
+	for k, v := range m {
+		if k == "" || v == "" {
+			return fmt.Errorf("controller.identity.userIdMap: empty user or id in %q: %q", k, v)
+		}
+	}
+	a.UserIDMap = m
+	return nil
+}
+
 // UserID is the value the controller will key the user by: the userIdClaim, falling back to sub (the
 // controller's own fallback).
 func (a *Asserter) UserID(u identity.User) string {
@@ -97,6 +120,9 @@ func (a *Asserter) UserID(u identity.User) string {
 // UserIDFrom is UserID plus the claim it came from: userIdClaim, or sub when the user has no such claim
 // (a local user has no email, an unverified email is never asserted).
 func (a *Asserter) UserIDFrom(u identity.User) (value, claim string) {
+	if v, ok := a.UserIDMap[u.Name]; ok {
+		return v, "map"
+	}
 	if v, ok := a.Claims(u)[a.UserIDClaim].(string); ok && v != "" {
 		return v, a.UserIDClaim
 	}

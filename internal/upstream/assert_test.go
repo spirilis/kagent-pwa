@@ -75,3 +75,36 @@ func TestBadMode(t *testing.T) {
 		t.Fatal("accepted an unknown mode")
 	}
 }
+
+// The translation map renames listed users for the controller, in insecure mode only.
+func TestUserIDMap(t *testing.T) {
+	alice := identity.User{Name: "github:alice", Issuer: "https://github.com", Subject: "4242"}
+	bob := identity.User{Name: "github:bob", Issuer: "https://github.com", Subject: "77"}
+	a, err := New(ModeInsecure, "sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UseUserIDMap(map[string]string{"github:alice": "admin@kagent.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if id, from := a.UserIDFrom(alice); id != "admin@kagent.dev" || from != "map" {
+		t.Errorf("alice: UserIDFrom = %q, %q", id, from)
+	}
+	h := http.Header{}
+	if err := a.Apply(h, alice); err != nil || h.Get("X-User-Id") != "admin@kagent.dev" {
+		t.Errorf("alice: X-User-Id = %q, %v", h.Get("X-User-Id"), err)
+	}
+	if id, from := a.UserIDFrom(bob); id != "77" || from != "sub" {
+		t.Errorf("bob (not mapped): UserIDFrom = %q, %q", id, from)
+	}
+	if err := a.UseUserIDMap(map[string]string{"github:alice": ""}); err == nil {
+		t.Error("an empty id was accepted")
+	}
+	tp, _ := New(ModeTrustedProxy, "sub")
+	if err := tp.UseUserIDMap(map[string]string{"github:alice": "admin@kagent.dev"}); err == nil {
+		t.Error("trusted-proxy mode accepted a user id map")
+	}
+	if err := tp.UseUserIDMap(nil); err != nil || tp.UserID(alice) != "4242" {
+		t.Errorf("no map: %v, UserID %q", err, tp.UserID(alice))
+	}
+}

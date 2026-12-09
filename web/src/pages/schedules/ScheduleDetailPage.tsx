@@ -1,26 +1,33 @@
 // One schedule, essentials first: what it runs (name, agent) and Run now; the prompt (the thing you edit
 // most); when it runs; its recent runs (each opens its chat, which then swipes through the runs); then delete
-// and the facts.
+// and the facts. Swipe the page (anywhere but a field or button) left/right for the next/previous schedule, in
+// the order Schedules lists them.
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText } from '../../api'
 import { Chevron, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
+import { Pager, PagerPos, neighbours } from '../../components/Pager'
 import type { ScheduledRun } from '../../gen/kagent/api/v1/scheduled_runs_pb'
 import { useWrite } from '../../hooks'
 import { relTime, tsDate } from '../../kagentApi'
 import { PauseSwitch, RunNowButton } from './SchedulesPage'
-import { EXEC_LABEL, PRESETS, deleteSchedule, describeCron, execTone, updateSchedule, useExecutions, useSchedule } from './schedules'
+import { EXEC_LABEL, PRESETS, deleteSchedule, describeCron, execTone, updateSchedule, useExecutions, useSchedule, useSchedules } from './schedules'
 
 export function ScheduleDetailPage() {
   const { id = '' } = useParams()
   const run = useSchedule(id)
   const r = run.data
+  const sib = neighbours((useSchedules().data ?? []).map((s) => s.id), id)
   return (
     <>
-      <TopBar back="/schedules" backLabel="Schedules" />
+      <TopBar back="/schedules" backLabel="Schedules">
+        <PagerPos sib={sib} what="Schedule" />
+      </TopBar>
       {run.error && <section className="section"><p className="error">{errorText(run.error)}</p></section>}
-      {r && <Detail run={r} />}
+      <Pager sib={sib} to={(to) => `/schedules/${to}`} ignore="button, input, textarea, select, label">
+        {r?.id === id && <Detail run={r} />}
+      </Pager>
     </>
   )
 }
