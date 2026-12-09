@@ -490,6 +490,9 @@ interface Prepared {
   body: (out: Emitter) => Promise<void>;
   /** Whether the first frame is the new task (a resumed turn has none). */
   opened: boolean;
+  /** A messageId this chat already holds: kagent (ErrMessageAccepted) runs no new turn and answers with the
+   * task that message started. */
+  replay?: boolean;
 }
 
 /** Validates a send and lays the task down, the way PrepareSend does. */
@@ -512,6 +515,11 @@ function prepareSend(tenant: string, message: Message | undefined, user: string,
     messageId: message.messageId || uuidv4(),
     metadata: { ...(message.metadata ?? {}), [POSITION]: timelinePosition() },
   });
+
+  const accepted = message.messageId
+    ? tasksOf(session.id).find((r) => r.task.history.some((m) => m.role === Role.USER && m.messageId === message.messageId))
+    : undefined;
+  if (accepted) return { rec: accepted, opened: true, replay: true, body: async () => {} };
 
   const open = tasksOf(session.id).find((r) => isOpen(r.task.status?.state));
 
@@ -642,6 +650,10 @@ export const a2aService: Partial<ServiceImpl<typeof A2AService>> = {
   async *sendStreamingMessage(request, context) {
     const user = caller(context).user;
     const prepared = prepareSend(request.tenant, request.message, user, hitlActivated(context));
+    if (prepared.replay) {
+      yield frame({ case: "task", value: snapshot(prepared.rec.task) });
+      return;
+    }
     const feed = new Feed();
     if (prepared.opened) feed.push(frame({ case: "task", value: snapshot(prepared.rec.task) }));
     startTurn(prepared.rec, prepared.body, feed);
@@ -651,6 +663,7 @@ export const a2aService: Partial<ServiceImpl<typeof A2AService>> = {
   async sendMessage(request, context) {
     const user = caller(context).user;
     const prepared = prepareSend(request.tenant, request.message, user, hitlActivated(context));
+    if (prepared.replay) return { payload: { case: "task", value: snapshot(prepared.rec.task) } };
     const feed = new Feed();
     startTurn(prepared.rec, prepared.body, feed);
     for await (const _ of feed.drain(context.signal)) void _;

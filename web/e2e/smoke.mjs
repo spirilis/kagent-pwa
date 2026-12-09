@@ -235,6 +235,14 @@ try {
   await p.getByLabel('Message').waitFor()
   check(!(await p.locator('.bottombar').isVisible()), 'an open chat hides the bottom bar (immersive)')
 
+  // A turn's stream has no deadline (a grpc-timeout ended long turns after 30 s); single calls keep 30 s.
+  const deadlines = { stream: [], unary: [] }
+  const sniffDeadline = (req) => {
+    if (!req.url().includes('/api/')) return
+    const kind = /\/(SendStreamingMessage|SubscribeToTask)$/.test(req.url()) ? 'stream' : /\/api\/v1\//.test(req.url()) ? null : 'unary'
+    if (kind) deadlines[kind].push(req.headers()['grpc-timeout'] ?? 'none')
+  }
+  p.on('request', sniffDeadline)
   const msg = p.getByLabel('Message')
   await msg.fill('How are the pods in kagent doing?')
   await p.getByRole('button', { name: 'Send' }).click()
@@ -242,9 +250,22 @@ try {
   await p.locator('.toolrun').first().waitFor()
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   check(await p.locator('.bubble-agent .md').count() > 0, 'a message streams back an answer with its tool calls')
+  p.off('request', sniffDeadline)
+  check(deadlines.stream.length > 0 && deadlines.stream.every((t) => t === 'none') && deadlines.unary.length > 0 && deadlines.unary.every((t) => t === '30000m'),
+    "a turn's stream has no deadline; single calls keep 30 s", () => JSON.stringify(deadlines))
   const chatTitle = p.locator('.chat-title .row-name')
   await chatTitle.getByText('How are the pods in kagent', { exact: true }).waitFor({ timeout: 10000 })
   check(true, "a finished turn titles the chat (the titler's reply without its label and quotes)")
+  // After a reload the titler's sends still get new message ids. kagent answers a messageId the chat already
+  // holds with that old turn, and a per-page counter (msg-1, msg-2...) once put another chat's title here.
+  await p.reload()
+  await msg.fill('Which node runs the controller?')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  const retitled = await chatTitle.getByText('Which node runs the controller', { exact: true })
+    .waitFor({ timeout: 10000 }).then(() => true, () => false)
+  const shown = await chatTitle.innerText()
+  check(retitled, 'after a reload the titler runs a new turn (no reused message id)', () => shown)
   const run1 = p.locator('.toolrun').last()
   check(await run1.locator('.toolrun-line').first().innerText() === 'Used 1 tool' && await p.locator('.bubble .tool').count() === 0,
     `tool calls and results fold into one block that sums up (${await run1.locator('.toolrun-line').first().innerText()})`)
@@ -258,6 +279,7 @@ try {
   await shoot(p, 'phone-chat')
 
   // A turn with a failing call: the block updates in place, with finished/failed counts once one failed.
+  const runsBefore = await p.locator('.toolrun').count()
   await msg.fill('Any warnings in kagent?')
   await p.getByRole('button', { name: 'Send' }).click()
   const live = p.locator('.toolrun.live')
@@ -266,7 +288,7 @@ try {
   await live.getByText('Calling k8s_get_pods…').waitFor({ timeout: 5000 })
   const liveText = await live.locator(':scope > summary').innerText()
   check(liveText === 'Calling k8s_get_pods… · 0 finished · 1 failed', `the same block moves to the next call and counts the failure (${liveText})`)
-  check(await p.locator('.toolrun').count() === 2, 'the two calls share one block')
+  check(await p.locator('.toolrun').count() === runsBefore + 1, 'the two calls share one block')
   await shoot(p, 'phone-tools-live')
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   await chatTitle.getByText('Any warnings in kagent', { exact: true }).waitFor({ timeout: 10000 })

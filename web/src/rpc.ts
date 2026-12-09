@@ -33,12 +33,19 @@ const a2aVersion: Interceptor = (next) => (req) => {
   return next(req)
 }
 
-export const transport: Transport = createGrpcWebTransport({
-  baseUrl: '/api',
-  fetch: rpcFetch,
-  interceptors: [a2aVersion],
-  defaultTimeoutMs: 30_000,
-})
+const grpcWeb = createGrpcWebTransport({ baseUrl: '/api', fetch: rpcFetch, interceptors: [a2aVersion] })
+
+/** How long a unary call may take. Streams have no deadline, as in kagent's own UI (api/transport.ts): a turn
+ * runs as long as the agent works, and a grpc-timeout on it made the controller end long turns after 30 s
+ * ("context deadline exceeded"). */
+export const UNARY_TIMEOUT_MS = 30_000
+
+export const transport: Transport = {
+  unary: (method, signal, timeoutMs, header, input, contextValues) =>
+    grpcWeb.unary(method, signal, timeoutMs ?? UNARY_TIMEOUT_MS, header, input, contextValues),
+  stream: (method, signal, timeoutMs, header, input, contextValues) =>
+    grpcWeb.stream(method, signal, timeoutMs, header, input, contextValues),
+}
 
 const clients = new Map<string, unknown>()
 

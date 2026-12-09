@@ -27,8 +27,13 @@
 
 - **`pkill -f <pattern>` inside a Bash call matches that call's own shell** when the pattern appears in the
   command line, and kills it before the rest runs (exit 144; an edit chained after it silently never happened).
-  Kill by PID or a pattern that can't match the command itself, and never chain edits after a pkill.
+  Same for `kill $(pgrep -f …)`. Kill by PID (e.g. `ps -eo pid,args | awk '$2=="kubectl" …'`), and never chain
+  edits after a pkill.
 - **A raw A2A stream is not the app's view of a reply.** The gateway can end a SendStreamingMessage early and
   sends the answer as appended artifact chunks; read the stored task (ListTasks with artifacts) or go through
   the vendored conversation client before judging what an agent answered.
 
+
+- A2A messageIds must be unique per chat for all time, not per page load: kagent dedupes on them and replays the
+  old turn. Never derive ids from in-memory counters; use `randomId()`. When a fake stands in for kagent, make it
+  enforce the same idempotency rules, or the tests can't see this class of bug.

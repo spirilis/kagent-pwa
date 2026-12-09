@@ -74,6 +74,7 @@ import { fileNameFromUrl, isHttpUrl, LinkFile, mediaTypeOf } from "./attachments
 import { agentInstanceShareToken } from "../shareToken";
 import { interleaveTaskMessages } from "./transcriptOrder";
 import { serviceClient } from "../transport";
+import { randomId } from "../randomId";
 import type {
   ConversationClient,
   ConversationRef,
@@ -591,7 +592,10 @@ export class A2AGrpcConversationClient implements ConversationClient {
         // under whatever it is sent as — so using it is what makes the reader's
         // own words survive a reload as the *same* message rather than a second
         // one that happens to say the same thing.
-        messageId: input.messageId || nextId("msg"),
+        // Otherwise a random one, never a per-page counter: kagent answers a messageId the chat already
+        // holds (ErrMessageAccepted) by replaying that message's old turn, and a counter starts over at
+        // every page load.
+        messageId: input.messageId || randomId(),
         role: Role.USER,
         parts: [
           ...(text ? [{ content: { case: "text" as const, value: text } }] : []),

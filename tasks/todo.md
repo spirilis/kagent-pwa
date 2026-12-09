@@ -476,5 +476,39 @@ after each turn); hide the titler agent in the app unless a Me option (off by de
   Cloudflare DNS-01" (test chat deleted). The open app had already titled 5 real chats (price-watch runs,
   erictest2) through its "Chat titles" chat.
 - Edited `~/k8s/kagent-pwa/values-linode.yaml` (titler block).
+- 2026-12-08: titler moved to `haiku-model-config` (Claude Haiku 5.5, applied from
+  `~/k8s/kagent-linode/agents/modelconfig-haiku.yaml`), helm revision 12. A chat stays on the agent revision it
+  started on, so the old "Chat titles" chat (Sonnet) was deleted; the app makes a new one. Live Haiku turn: "Set
+  up Haiku titler config on Linode" in 4.7 s.
 - Known: a typed name is replaced after the next finished turn ("keep current"); titling runs only while the
   app is open. Open: a cheaper ModelConfig (Haiku) via `titler.model.create`; a per-device off switch or pin.
+
+## Round 10 — long turns cut at 30 s (2026-12-08), 0.1.10
+- Bug: an erictest2 turn (YouTube search, then AskUserQuestion) failed with "context deadline exceeded". The
+  controller logged kagent-pwa's SendStreamingMessage ending DeadlineExceeded at 30008 ms: `rpc.ts` set
+  `defaultTimeoutMs: 30_000` on the whole transport, so the browser sent `grpc-timeout: 30000m` on streams too.
+  Retry then re-sent the prompt into the parked turn, which failed it.
+- [x] `rpc.ts`: 30 s only on unary calls; streams have no deadline (as kagent's own UI, `api/transport.ts`).
+- [x] Smoke: a turn's stream carries no grpc-timeout; unary calls carry 30000m. 127/127.
+- AskUserQuestion itself is supported: the claude harness defers it and parks the turn as an ask_user question,
+  which the vendored HITL layer renders. kagent passes only the option labels (no descriptions or header).
+
+- Deployed 0.1.10 (2026-12-09): image and chart pushed, helm revision 13, image tag 0.1.10, healthz 200.
+
+## Round 11 — a scheduled NVDA run took the ENFJ chat's old title (2026-12-09), 0.1.11
+- Bug: the price-watch NVDA run (12:00 ET) was named "ENFJ podcast episodes from @personalityhacker: notes and
+  summaries", the titler's reply from its first turn that morning. On page load the backfill sent the titler a
+  turn; the vendored client named unnamed sends `msg-<counter>`, and the counter restarts each page load. The
+  titler chat already held `msg-1`, so kagent (ErrMessageAccepted, `session_tasks.go` ReserveSessionDispatch)
+  replayed that old turn in 5 ms and its reply was saved as the NVDA title. User chats were not affected:
+  `useConversation` sends `randomId()`; only the titler left messageId out.
+- [x] `a2aGrpcConversationClient.ts`: unnamed sends get `randomId()`, not a counter. (Same counter upstream in
+      kagent's `ui/src/api/conversation/a2aGrpcConversationClient.ts`.)
+- [x] Fake controller: a messageId the chat already holds replays its task, as kagent does (the smoke went red
+      on the old code at the first in-chat title, after an earlier reload).
+- [x] Smoke: reload, send, the title follows the new turn. 128/128; `make test` passes.
+- Deployed 0.1.11 (helm revision 14). The cleared NVDA run was retitled at 17:24 UTC, after 3 failed tries: a
+  reload cut each titler stream while kagent kept the turn running, so the next page's send got FailedPrecondition
+  (titler chat busy) and the backfill gave up until the list changed.
+- Open (offered, not started): on a busy titler chat, wait for its turn to end and send again; one label for an
+  untitled chat ("New chat" in the chat header vs "Untitled chat" in lists).
