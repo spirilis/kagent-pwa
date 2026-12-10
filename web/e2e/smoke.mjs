@@ -328,7 +328,7 @@ try {
     if (kind) deadlines[kind].push(req.headers()['grpc-timeout'] ?? 'none')
   }
   p.on('request', sniffDeadline)
-  const msg = p.getByLabel('Message')
+  const msg = p.getByLabel('Message', { exact: true })
   await msg.fill('How are the pods in kagent doing?')
   await p.getByRole('button', { name: 'Send' }).click()
   await p.locator('.bubble-user').getByText('How are the pods').waitFor()
@@ -444,6 +444,80 @@ try {
   check(true, 'Approve resumes the turn and the decision stays in the transcript')
   const approvedRun = await p.locator('.toolrun').last().locator('.toolrun-line').first().innerText()
   check(approvedRun === 'Used 1 tool', `the approved call finishes in the block that showed it (${approvedRun})`)
+
+  // ---------- queued messages ----------
+  // While a turn runs, a message sent waits as Queued and goes when the turn ends (the slow fake tool: ~4 s).
+  const queued = p.getByRole('region', { name: 'Queued messages' })
+  const slowCall = () => p.locator('.toolrun.live').getByText('Calling k8s_get_pods…').waitFor({ timeout: 5000 })
+  await msg.fill('Check the pods, take your time')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await slowCall()
+  await msg.fill('Then list the services')
+  const queueBtn = p.getByRole('button', { name: 'Queue message' })
+  check(await queueBtn.isVisible() && await p.getByRole('button', { name: 'Stop' }).count() === 0,
+    'while the agent works, typed text turns the Stop button into Queue')
+  await queueBtn.click()
+  await queued.getByText('Then list the services').waitFor()
+  check((await queued.innerText()).includes('Sends when the agent finishes') && await p.getByRole('button', { name: 'Stop' }).isVisible(),
+    'a message sent mid-turn shows as Queued, with a hint, and Stop is back')
+  await fits(p, 'queued message')
+  await shoot(p, 'phone-queued')
+  await queued.waitFor({ state: 'detached', timeout: 15000 })
+  await p.locator('.bubble-user:not(.bubble-queued)').getByText('Then list the services').waitFor()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  {
+    const agentTexts = await p.locator('.bubble-agent').allInnerTexts()
+    check(agentTexts.some((t) => t.includes('Done taking my time with "Check the pods')) && agentTexts.at(-1).includes('Then list the services'),
+      'the queued message is sent when the turn ends, after its answer')
+  }
+
+  // A reload mid-turn: the page follows the running turn to its answer, and the queue (kept in the browser) still goes.
+  await msg.fill('Look again, take your time')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await slowCall()
+  await msg.fill('And the nodes')
+  await queueBtn.click()
+  await queued.getByText('And the nodes').waitFor()
+  await p.reload()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ timeout: 5000 })
+  check(await queued.getByText('And the nodes').isVisible(), 'after a reload mid-turn the chat shows the turn still running, and the queue is kept')
+  await p.locator('.bubble-agent').getByText('Done taking my time with "Look again').waitFor({ timeout: 15000 })
+  await p.locator('.bubble-user:not(.bubble-queued)').getByText('And the nodes').waitFor({ timeout: 15000 })
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(await queued.count() === 0 && (await p.locator('.bubble-agent').last().innerText()).includes('And the nodes'),
+    "the reloaded page gets the running turn's answer, then sends the queued message")
+
+  // Send now: stops the running turn and sends the queued message at once.
+  await msg.fill('One more pass, take your time')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await slowCall()
+  await msg.fill('Skip that, just say hi')
+  await queueBtn.click()
+  await queued.getByRole('button', { name: 'Send now' }).click()
+  await p.locator('.bubble-user:not(.bubble-queued)').getByText('Skip that, just say hi').waitFor({ timeout: 5000 })
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(await p.locator('.bubble-agent').getByText('Done taking my time with "One more pass').count() === 0 &&
+    (await p.locator('.bubble-agent').last().innerText()).includes('Skip that, just say hi'),
+  'Send now stops the running turn and sends the queued message at once')
+
+  // A call that runs 20 s or more shows how long it has run, and still does after a reload (from kagent's stored time).
+  await msg.fill('Make a long call')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await slowCall()
+  const timer = p.locator('.toolrun.live > summary .toolrun-time')
+  check(await timer.count() === 0, 'a call under 20 s shows no timer')
+  await timer.waitFor({ timeout: 25000 })
+  const t1 = await timer.innerText()
+  await p.waitForTimeout(1100)
+  const t2 = await timer.innerText()
+  check(/^\s*2\ds$/.test(t1) && t2 !== t1, `from 20 s the running call shows its time, counting (${t1.trim()} → ${t2.trim()})`)
+  await shoot(p, 'phone-tool-timer')
+  await p.reload()
+  await timer.waitFor({ timeout: 5000 })
+  const t3 = await timer.innerText()
+  check(/^\s*2\ds$/.test(t3), `after a reload the timer counts from when the call started (${t3.trim()})`)
+  await p.getByRole('button', { name: 'Stop' }).click()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 5000 })
 
   // Swipes between the agent's chats (same order as its list, so the chat just used is first), with the
   // position in the header.

@@ -523,6 +523,8 @@ export class A2AGrpcConversationClient implements ConversationClient {
      * just saw rather than one from days ago.
      */
     let awaitingReply: PendingRequest | undefined;
+    // The turn still running, if any (the last such task, as for awaitingReply).
+    let runningTaskId: string | undefined;
     let pageToken = "";
 
     try {
@@ -546,10 +548,12 @@ export class A2AGrpcConversationClient implements ConversationClient {
             // tomorrow gets the same choices the reader who watched it park did.
             awaitingReply = pendingRequestFromStatus(task.id, task.status);
           }
+          const state = task.status?.state;
+          if (task.id && (state === TaskState.SUBMITTED || state === TaskState.WORKING)) runningTaskId = task.id;
         }
 
         const next = response.nextPageToken;
-        if (!next) return { messages, awaitingReply };
+        if (!next) return { messages, awaitingReply, runningTaskId };
         if (next === pageToken) {
           throw new ApiError(
             "The API repeated the same page of conversation history instead of advancing.",
@@ -654,9 +658,13 @@ export class A2AGrpcConversationClient implements ConversationClient {
     const artifacts = new Map<string, ConversationPart[]>();
 
     const options = this.callOptions(conversation, signal);
+    // Following a turn already running: read-only, so nothing is sent (or re-sent).
+    const attaching = input.attachTaskId || "";
     let stream: AsyncIterable<StreamFrame>;
     try {
-      stream = client.sendStreamingMessage(request, options);
+      stream = attaching
+        ? client.subscribeToTask({ tenant: conversation.agent, id: attaching }, options)
+        : client.sendStreamingMessage(request, options);
     } catch (error) {
       rethrowIfAborted(error, signal);
       throw fromConnectError(error, "A2AService/SendStreamingMessage");
@@ -683,7 +691,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
      * send that finds it reverts it, and the same message ID can never be accepted
      * twice. Once a frame has arrived, the message was accepted and is never re-sent.
      */
-    let taskId = "";
+    let taskId = attaching;
     let settled = false;
     const follow = async function* (): AsyncGenerator<StreamFrame> {
       const resendUntil = Date.now() + UNACCEPTED_SEND_WINDOW_MS;
@@ -709,7 +717,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
           }
           return;
         } catch (error) {
-          const resendAfter = received ? undefined : unacceptedSendRetryMs(error);
+          const resendAfter = received || attaching ? undefined : unacceptedSendRetryMs(error);
           // A stopped message is never sent again: each refusal proved the last
           // attempt was not accepted, so ending here leaves nothing running.
           if (resendAfter !== undefined && !signal?.aborted && !stopResending?.aborted) {
@@ -726,7 +734,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
             continue;
           }
           if (!received && !signal?.aborted && a2aRefusal(error)?.metadata.reason === TURN_ACTIVE) {
-            throw refusedSendError(error, TURN_ACTIVE);
+            throw refusedSendError(error, TURN_ACTIVE, "The agent is still working on an earlier message.");
           }
           if (progressed || Date.now() - opened >= REATTACH_HEALTHY_MS) failures = 0;
           failures += 1;
@@ -1106,7 +1114,9 @@ export function messagesFromTask(task: A2ATask): ConversationMessage[] {
       id: artifact.artifactId || `${task.id || "task"}-artifact-${messages.length + agent.length}`,
       role: "agent",
       parts,
-      createdAt,
+      // When it was written (the timeline position is an RFC 3339 time), so a call still running after a
+      // reload shows how long it has run; the task's own time otherwise.
+      createdAt: positionTime(timelinePosition(artifact.metadata)) ?? createdAt,
       taskId: task.id || undefined,
     };
     agent.push(converted);
@@ -1140,6 +1150,13 @@ export function messagesFromTask(task: A2ATask): ConversationMessage[] {
       parts: visibleParts(message.parts, { hideRejected: rejectedTools }),
     }))
     .filter((message) => message.parts.length > 0);
+}
+
+/** A timeline position as an ISO time to the millisecond, when it is one. */
+function positionTime(position: string | undefined): string | undefined {
+  if (!position) return undefined;
+  const ms = Date.parse(position.replace(/(\.\d{3})\d+/, "$1"));
+  return Number.isNaN(ms) ? undefined : new Date(ms).toISOString();
 }
 
 function timelinePosition(metadata: JsonObject | undefined): string | undefined {

@@ -134,6 +134,22 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
       answer: "## Release notes\n\n- **Egress policies** now support per-destination header rules (#2611).\n- Renaming a session no longer resets its updated time (#2614).\n- Built with Go 1.26 (#2620).",
     };
   }
+  if (/\blong call\b/i.test(prompt)) {
+    // Long enough for the chat to show how long the call has run (from 20 s).
+    return {
+      tool: "k8s_get_pods", args: { namespace: "default" }, ms: 25_000,
+      result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
+      answer: `Finally done with "${subject}".`,
+    };
+  }
+  if (/\btake your time\b/i.test(prompt)) {
+    // A slow tool call: long enough to queue a message behind the turn, reload mid-turn, or Send now.
+    return {
+      tool: "k8s_get_pods", args: { namespace: "default" }, ms: 4_000,
+      result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
+      answer: `Done taking my time with "${subject}".`,
+    };
+  }
   if (/\bany warnings\b/i.test(prompt)) {
     // Two slow calls, the first failing as kagent marks a failed call (go/adk toolFailure): the chat's tool
     // line has time to show each, and the failed/finished counts.

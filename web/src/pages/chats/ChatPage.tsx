@@ -3,6 +3,8 @@
 // interactive-widget=resizes-content). The conversation logic is kagent's own (vendored useConversation).
 // Swipe left/right for the next/previous chat of the list it was opened from: the agent's chats, Recent (?from=recent)
 // or a schedule's runs (?schedule=).
+// A message sent while the agent is still working waits in a queue (shown as Queued, kept in this browser) and
+// goes when the turn ends; "Send now" stops the running turn and sends it at once.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText } from '../../api'
@@ -20,7 +22,7 @@ import { rpc } from '../../rpc'
 import { useExecutions } from '../schedules/schedules'
 import { useAgentSessions, useRecentChats, type Chat } from './sessions'
 import { useTitler } from './titler'
-import { layoutTranscript, tally, type ToolCall } from './toolActivity'
+import { elapsed, layoutTranscript, SHOW_ELAPSED_MS, tally, type ToolCall } from './toolActivity'
 
 export function ChatPage() {
   // A fresh conversation (and composer) per chat: swiping to the next one remounts.
@@ -85,6 +87,7 @@ function ChatView() {
   const entered = (location.state as { enter?: 'next' | 'prev' } | null)?.enter
   const { toast } = useShell()
   const qc = useQueryClient()
+  const queue = useQueue(session)
 
   // Each finished turn re-titles the chat from its latest exchanges (read back from kagent, so the answer is
   // the one it stored).
@@ -148,7 +151,7 @@ function ChatView() {
   const lastLen = last ? JSON.stringify(last.parts).length : 0
   useLayoutEffect(() => {
     end.current?.scrollIntoView({ block: 'end' })
-  }, [conv.messages.length, lastLen, conv.pendingQuestion])
+  }, [conv.messages.length, lastLen, conv.pendingQuestion, queue.items.length])
 
   // A phone that slept dropped the stream; when it wakes, read what happened meanwhile.
   const { refreshTranscript } = conv
@@ -159,6 +162,91 @@ function ChatView() {
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [busy, refreshTranscript])
+
+  // ---------- the queue ----------
+  // Stop holds the queue (the reader wanted things to stop), as does a failed turn; sending or Send now
+  // releases it. A send kagent refuses as busy goes back to the front and is tried again after a pause
+  // (doubling up to 15 s) while the page follows the turn that is running.
+  const [held, setHeld] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [holdUntil, setHoldUntil] = useState(0)
+  const backoff = useRef(0)
+  const flushing = useRef(false)
+  const question = !!conv.pendingQuestion
+  const working = busy || conv.turnPhase === 'sending' || conv.turnPhase === 'working'
+  const failed = conv.turnPhase === 'failed'
+  const [, wake] = useState(0)
+  useEffect(() => {
+    if (holdUntil <= Date.now()) return
+    const t = window.setTimeout(() => wake((n) => n + 1), holdUntil - Date.now() + 10)
+    return () => window.clearTimeout(t)
+  }, [holdUntil])
+  const refused = (text: string) => {
+    queue.add(text, true)
+    backoff.current = Math.min(backoff.current ? backoff.current * 2 : 2000, 15_000)
+    setHoldUntil(Date.now() + backoff.current)
+  }
+  // The send marks the turn started before it first waits, so the guard only has to cover the call itself
+  // (held for the whole turn, it would miss the moment a stopped turn frees the queue).
+  const sendOne = async (text: string) => {
+    flushing.current = true
+    let sent: Promise<'sent' | 'busy'>
+    try {
+      sent = conv.send(text)
+    } finally {
+      flushing.current = false
+    }
+    if ((await sent) === 'busy') refused(text)
+    else backoff.current = 0
+  }
+  const ready = !working && !question && !failed && !held && !stopping && !conv.isLoadingHistory && !conv.historyError &&
+    holdUntil <= Date.now()
+  const nextQueued = queue.items[0]
+  useEffect(() => {
+    if (!ready || !nextQueued || flushing.current) return
+    queue.remove(nextQueued.id)
+    void sendOne(nextQueued.text)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, nextQueued])
+
+  const submit = async (text: string) => {
+    setHeld(false)
+    // A message while the agent asks something is the answer; otherwise wait behind the turn and the queue.
+    if (!question && (working || queue.items.length > 0 || flushing.current || conv.isLoadingHistory)) return queue.add(text)
+    await sendOne(text)
+  }
+  const stop = async () => {
+    setHeld(true)
+    await conv.cancel()
+  }
+  const sendNow = async (id: string) => {
+    const q = queue.items.find((it) => it.id === id)
+    if (!q) return
+    setHeld(false)
+    backoff.current = 0
+    setHoldUntil(0)
+    if (question || failed || !working) {
+      // Nothing to stop: send it now (while a question waits, it is the answer).
+      queue.remove(id)
+      await sendOne(q.text)
+      return
+    }
+    // Stop the running turn, then the queue sends this one first. Held until kagent has the cancel, or the send
+    // would race it and be refused as busy.
+    queue.toFront(id)
+    setStopping(true)
+    try {
+      await conv.cancel()
+    } finally {
+      setStopping(false)
+    }
+  }
+  const queueHint = stopping ? 'Stopping the current turn…'
+    : question ? 'Queued until you answer the question above.'
+    : failed ? 'The last turn failed, so the queue waits. Send now sends one.'
+    : held ? 'Stopped, so the queue waits. Send now sends one.'
+    : working ? 'Sends when the agent finishes. Send now stops the current turn.'
+    : 'Sending…'
 
   return (
     <div className="chat">
@@ -197,13 +285,30 @@ function ChatView() {
         {conv.turnError && (
           <div className="error">
             {errorText(conv.turnError)}{' '}
-            <button type="button" className="link-btn" onClick={() => void conv.retry()}>Retry</button>
+            <button type="button" className="link-btn" onClick={() => void conv.retry().then((r) => {
+              if (r === 'busy') toast('The agent is still working on an earlier message.')
+            })}>Retry</button>
           </div>
         )}
         {conv.pendingQuestion && <Question q={conv.pendingQuestion} conv={conv} />}
+        {queue.items.length > 0 && (
+          <section className="queued" aria-label="Queued messages">
+            {queue.items.map((q) => (
+              <div key={q.id} className="bubble bubble-user bubble-queued">
+                <span className="queued-tag">Queued</span>
+                <p className="queued-text">{q.text}</p>
+                <div className="queued-actions">
+                  <button type="button" className="queued-btn" onClick={() => void sendNow(q.id)}>Send now</button>
+                  <button type="button" className="queued-btn" aria-label="Remove queued message" onClick={() => queue.remove(q.id)}>Remove</button>
+                </div>
+              </div>
+            ))}
+            <p className="hint queued-hint" role="status">{queueHint}</p>
+          </section>
+        )}
         <div ref={end} className="chat-end" />
       </div>
-      <Composer busy={busy} onSend={conv.send} onStop={conv.cancel}
+      <Composer busy={working} onSend={submit} onStop={stop}
         waiting={!!conv.pendingQuestion && conv.pendingQuestion.kind !== 'unknown'} />
     </div>
   )
@@ -254,16 +359,23 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 function ToolActivity({ calls, live, approval }: { calls: ToolCall[]; live: boolean; approval: boolean }) {
   const t = tally(calls, live)
   const current = t.running.at(-1)
+  // A call that runs long shows how long (from 20 s), so a slow tool reads as working, not stuck.
+  const now = useNow(live && !approval && t.running.length > 0)
+  const ran = (c: ToolCall | undefined) =>
+    live && !approval && c?.status === 'running' && c.startedAt !== undefined && now - c.startedAt >= SHOW_ELAPSED_MS
+      ? elapsed(now - c.startedAt) : undefined
   const line = !live ? `Used ${plural(t.total, 'tool')}`
     : approval && current ? `Waiting for approval: ${current.name}`
     : current ? `Calling ${current.name}…`
     : `Used ${plural(t.total, 'tool')} so far…`
+  const took = ran(current)
   return (
     <details className={`toolrun${live ? ' live' : ''}`}>
       <summary aria-label={`Tool activity: ${line}${t.bad ? `, ${t.ok} finished, ${t.bad} failed` : ''}`}>
         {live ? <span className="toolrun-spin" aria-hidden="true" /> : <span className="toolrun-mark" aria-hidden="true"><ToolIcon size={16} /></span>}
         <span className="toolrun-line">
           <span className="toolrun-what">{line}</span>
+          {took && <span className="toolrun-time" aria-label={`running for ${took}`}> {took}</span>}
           {t.bad > 0 && <> · <span className="toolrun-ok">{t.ok} finished</span> · <span className="toolrun-bad">{t.bad} failed</span></>}
         </span>
       </summary>
@@ -278,6 +390,7 @@ function ToolActivity({ calls, live, approval }: { calls: ToolCall[]; live: bool
                     : state === 'ok' ? <span className="toolrun-ok" aria-label="Finished"><Check /></span>
                     : <span className="toolrun-bad" aria-label="Failed"><Cross /></span>}
                   {c.name}
+                  {ran(c) && <span className="toolrun-time"> {ran(c)}</span>}
                 </summary>
                 {c.args !== undefined && <pre>{JSON.stringify(c.args, null, 2)}</pre>}
                 {c.result && <pre className="tool-result">{JSON.stringify(c.result.data.response ?? c.result.data, null, 2)}</pre>}
@@ -369,9 +482,10 @@ function Composer({ busy, waiting, onSend, onStop }: {
   onSend: (text: string) => Promise<void>
   onStop: () => Promise<void>
 }) {
+  // While the agent works, typed text queues (the send button says so); with nothing typed the button stops.
   const [text, setText] = useState('')
   const typedAtMic = useRef('')
-  const dictation = useDictation(!busy)
+  const dictation = useDictation()
   const area = useRef<HTMLTextAreaElement>(null)
   const form = useRef<HTMLFormElement>(null)
   // The composer is sticky over the transcript; its height (it grows with the text) is how far the end of
@@ -396,7 +510,7 @@ function Composer({ busy, waiting, onSend, onStop }: {
   }, [text])
   const send = () => {
     const t = text.trim()
-    if (!t || busy) return
+    if (!t) return
     dictation.abort()
     setText('')
     void onSend(t)
@@ -408,7 +522,6 @@ function Composer({ busy, waiting, onSend, onStop }: {
         {dictation.supported && (
           <button type="button" className={`icon-btn mic${dictation.listening ? ' on' : ''}`}
             aria-label={dictation.listening ? 'Stop dictation' : 'Dictate'} aria-pressed={dictation.listening}
-            disabled={busy}
             onClick={() => {
               if (dictation.listening) return dictation.stop()
               typedAtMic.current = text
@@ -428,12 +541,58 @@ function Composer({ busy, waiting, onSend, onStop }: {
               send()
             }
           }} />
-        {busy ? (
+        {busy && !text.trim() ? (
           <button type="button" className="icon-btn send stop" aria-label="Stop" onClick={() => void onStop()}><Stop /></button>
+        ) : busy ? (
+          <button type="submit" className="icon-btn send" aria-label="Queue message"><Send /></button>
         ) : (
           <button type="submit" className="icon-btn send" aria-label="Send" disabled={!text.trim()}><Send /></button>
         )}
       </div>
     </form>
   )
+}
+
+interface Queued { id: string; text: string }
+
+/** The chat's queued messages, oldest first, kept in this browser (a reload or a woken phone keeps them). */
+function useQueue(session: string) {
+  const key = `kagent-pwa.queue.${session}`
+  const [items, setItems] = useState<Queued[]>(() => {
+    try {
+      const v: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+      return Array.isArray(v) ? v.filter((q): q is Queued => typeof q?.id === 'string' && typeof q?.text === 'string') : []
+    } catch {
+      return []
+    }
+  })
+  useEffect(() => {
+    try {
+      if (items.length) localStorage.setItem(key, JSON.stringify(items))
+      else localStorage.removeItem(key)
+    } catch {
+      // Private mode or full: the queue still works for this page.
+    }
+  }, [key, items])
+  return {
+    items,
+    add: (text: string, front = false) => setItems((xs) => {
+      const q = { id: crypto.randomUUID(), text }
+      return front ? [q, ...xs] : [...xs, q]
+    }),
+    remove: (id: string) => setItems((xs) => xs.filter((q) => q.id !== id)),
+    toFront: (id: string) => setItems((xs) => [...xs.filter((q) => q.id === id), ...xs.filter((q) => q.id !== id)]),
+  }
+}
+
+/** The time, updated every second while `on`. */
+function useNow(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!on) return
+    setNow(Date.now())
+    const t = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(t)
+  }, [on])
+  return on ? now : 0
 }

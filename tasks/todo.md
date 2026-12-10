@@ -591,3 +591,22 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 - [x] A swipe that starts on the name still pages (the name's button is not in the pager's ignore list).
 - [x] Smoke: name is not a link; swipe from it pages, no card; card size, template box with prompt and model
   config, servers once each, approval tools; inline agent without a box; ConfigMap prompt; X, Escape, outside tap.
+
+## Round 17 — queued messages, mid-turn reload, tool timer (2026-12-10), 0.1.17
+- [x] Report: a follow-up failed with "resource conflict". kagent refuses a send while a turn is open
+  (KAGENT_TURN_ACTIVE); the page had reloaded mid-turn (phone resumed), lost the stream, and showed the chat
+  as finished while the turn (slow tools) kept running.
+- [x] A page opened or reloaded mid-turn follows the running turn (history reports `runningTaskId`; the send
+  path re-attaches with SubscribeToTask, nothing sent). The turn shows as started in the same update as the
+  transcript, so the page never looks idle in between. A woken phone's refresh does the same.
+- [x] Queue (user's choice, like Claude): while a turn runs, typed text queues ("Queue message" button; Stop
+  when the box is empty). Queued bubbles (dashed) with Send now / Remove and a hint; kept in localStorage per
+  chat. Sent one at a time as turns end; held after Stop or a failed turn, and while a question waits. Send now
+  cancels the turn (waits for the cancel), then sends. A send refused as busy goes back to the front and is
+  retried with backoff (2 s doubling to 15 s) while the page follows the running turn; the refusal now reads
+  "The agent is still working on an earlier message."
+- [x] Tool timer: a call running 20 s or more shows its time ("21s", "6m 53s", "1h 02m"), counting; after a
+  reload it counts from kagent's stored timeline position.
+- [x] Smoke: queue and send-after-turn; reload mid-turn keeps the queue and follows the turn to its answer;
+  Send now; timer appears at 20 s, counts, survives a reload. Fake: "take your time" (4 s call), "long call" (25 s).
+- Note: a call stopped by Send now or Stop shows as failed in its block (existing rule for unfinished calls).

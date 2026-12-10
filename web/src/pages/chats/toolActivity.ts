@@ -12,6 +12,8 @@ export interface ToolCall {
   /** The result part, once it has come. */
   result?: ConversationDataPart
   status: ToolStatus
+  /** When the call was made (its message's time), in ms. */
+  startedAt?: number
 }
 
 export type TranscriptItem =
@@ -70,8 +72,9 @@ export function layoutTranscript(messages: readonly ConversationMessage[]): Tran
       let call: ToolCall | undefined
       if (p.dataKind === 'tool_call') {
         const result = results.get(id)
+        const at = Date.parse(m.createdAt)
         call = { id: id || `${m.id}:${i}`, name: str(p.data.name) || 'tool', args: p.data.args, result,
-          status: result ? (failed(result) ? 'failed' : 'ok') : 'running' }
+          status: result ? (failed(result) ? 'failed' : 'ok') : 'running', startedAt: Number.isNaN(at) ? undefined : at }
       } else if (!id || !called.has(id)) {
         // A result whose call is not in the transcript stands for both.
         call = { id: id || `${m.id}:${i}`, name: str(p.data.name) || 'tool', result: p, status: failed(p) ? 'failed' : 'ok' }
@@ -93,4 +96,16 @@ export function tally(calls: readonly ToolCall[], live: boolean) {
   const ok = calls.filter((c) => c.status === 'ok').length
   const bad = calls.filter((c) => c.status === 'failed' || (!live && c.status === 'running')).length
   return { total: calls.length, ok, bad, running: live ? calls.filter((c) => c.status === 'running') : [] }
+}
+
+/** A running call's time shows once it has run this long. */
+export const SHOW_ELAPSED_MS = 20_000
+
+/** "45s", "6m 53s", "1h 02m". */
+export function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
 }

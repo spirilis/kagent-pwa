@@ -42,6 +42,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getConversationClient } from "../conversation";
 import { runtimeConfig } from "../runtimeConfig";
 import { randomId } from "../randomId";
+import { isApiError, TURN_ACTIVE } from "../ApiError";
 import { conversationKey } from "../conversation/types";
 import { LinkFile, mediaTypeOf } from "../conversation/attachments";
 import {
@@ -67,6 +68,12 @@ import type {
   ConversationPart,
   ConversationTurnState,
 } from "../conversation/types";
+
+/**
+ * What became of a send: "busy" means kagent refused it because a turn is still running (another tab's, or
+ * one this page has not caught up with). Nothing was sent; the page follows that turn and may send it again.
+ */
+export type SendResult = "sent" | "busy";
 
 /** What the conversation is doing, from the UI's point of view. */
 export type ConversationPhase = "idle" | "streaming";
@@ -114,7 +121,7 @@ export interface ConversationController {
    * turned away for a reason nothing on screen explains.
    */
   pendingQuestion?: PendingRequest;
-  send: (text: string, files?: readonly File[]) => Promise<void>;
+  send: (text: string, files?: readonly File[]) => Promise<SendResult>;
   cancel: () => Promise<void>;
   /**
    * Gives up a pending question without answering it.
@@ -136,7 +143,7 @@ export interface ConversationController {
   /** Approves or rejects every tool invocation in the pending request. */
   answerToolApproval: (decisions: readonly ToolApprovalDecision[]) => Promise<void>;
   /** Re-sends the message whose turn failed. */
-  retry: () => Promise<void>;
+  retry: () => Promise<SendResult>;
 }
 
 /**
@@ -173,6 +180,18 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
     null,
   );
   const [isDismissing, setDismissing] = useState(false);
+  // A running turn to follow (found by a history read), started by the effect after `run`.
+  const [attach, setAttach] = useState<{ key: string; taskId: string } | null>(null);
+  /*
+   * Follow a running turn a history read found, unless this page is in a turn of its own. The turn shows as
+   * started at once, in the same update as the transcript, so the page never looks idle in between (a queued
+   * message would be sent into the running turn and refused).
+   */
+  const follow = (taskId: string) => {
+    if (!key || abortRef.current) return;
+    setTurn(nextTurn(IDLE_TURN, { type: "start", key }));
+    setAttach({ key, taskId });
+  };
   // Read from a click handler, outside any render — the same reason `taskRef` is a
   // ref rather than the machine's own copy of the task id.
   const pendingRef = useRef<{ key: string; request: PendingRequest } | null>(pending);
@@ -219,6 +238,11 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
         setPending(
           history.awaitingReply ? { key, request: history.awaitingReply } : null,
         );
+        // Opened (or reloaded) mid-turn: follow that turn, so the page shows it working and its answer
+        // arrives, instead of a finished-looking chat that refuses the next message.
+        if (history.runningTaskId && !history.awaitingReply) {
+          follow(history.runningTaskId);
+        }
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) {
@@ -232,6 +256,23 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
+  /*
+   * Re-reads the transcript and follows the turn it shows running, if any: after a send refused because a
+   * turn is running, and after a followed turn ended before it could be followed. Quiet on failure, like
+   * `refreshTranscript`.
+   */
+  const catchUp = async () => {
+    if (!conversation || !key) return;
+    try {
+      const history = await getConversationClient().history(conversation);
+      setTranscript((current) => mergeHistory(current, key, history.messages));
+      setPending(history.awaitingReply ? { key, request: history.awaitingReply } : null);
+      if (history.runningTaskId && !history.awaitingReply) follow(history.runningTaskId);
+    } catch {
+      // The next read or send will tell.
+    }
+  };
+
   // Abort an in-flight turn when the page goes away, so a stream cannot set
   // state on an unmounted component.
   useEffect(() => () => abortRef.current?.abort(), []);
@@ -242,12 +283,13 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
       hitl?: Record<string, unknown>,
       displayParts?: ConversationPart[],
       files?: readonly File[],
-    ) => {
-      if (!conversation || !key || (!text.trim() && !files?.length)) return;
+      attachTaskId?: string,
+    ): Promise<SendResult> => {
+      if (!conversation || !key || (!attachTaskId && !text.trim() && !files?.length)) return "sent";
 
       const controller = new AbortController();
       abortRef.current = controller;
-      lastSentRef.current = { text, files };
+      if (!attachTaskId) lastSentRef.current = { text, files };
 
       /*
        * Every event goes through the machine, and only through the machine.
@@ -272,7 +314,7 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
        * still owe one. If the send is refused the question is still there, and the
        * refusal path below reads it back rather than guessing.
        */
-      const answering = pendingRef.current?.key === key ? pendingRef.current : null;
+      const answering = !attachTaskId && pendingRef.current?.key === key ? pendingRef.current : null;
       if (answering) setPending(null);
 
       // From idle rather than from whatever the last turn ended as: `start` is the
@@ -289,7 +331,7 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
         stopResending.abort();
       };
       setTurn(nextTurn(IDLE_TURN, { type: "start", key }));
-      setTranscript((current) =>
+      if (!attachTaskId) setTranscript((current) =>
         appendLocal(current, key, {
           id: messageId,
           role: "user",
@@ -327,6 +369,8 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
        * *after* starting is a different thing and keeps its message: it happened.
        */
       let refused = false;
+      // Refused because another turn is still running: not a failure the reader caused (see SendResult).
+      let busy = false;
       // Whether this run's stream named its task; `taskRef` is shared across runs.
       let named = false;
 
@@ -355,6 +399,7 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
           // handler was made is older than the question.
           taskId: answering?.request.taskId,
           hitl,
+          attachTaskId,
           signal: controller.signal,
           stopResending: stopResending.signal,
         })) {
@@ -423,8 +468,10 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
         // A transport that throws rather than yielding an error event is still
         // a failed turn, not a crashed page.
         if (!controller.signal.aborted) {
-          // A run stopped early does not own the turn, so its failure stays quiet.
-          if (!cancelWhenNamed) dispatch({ type: "error", error: asError(cause) });
+          if (!attachTaskId && isApiError(cause) && cause.reason === TURN_ACTIVE) busy = true;
+          // A run stopped early does not own the turn, so its failure stays quiet; so does a busy refusal
+          // (the caller queues the message) and a turn that ended before this page could follow it.
+          else if (!cancelWhenNamed && !attachTaskId) dispatch({ type: "error", error: asError(cause) });
           refused = true;
         }
       } finally {
@@ -458,11 +505,22 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
               current && current.key !== key ? current : answering,
             );
         }
+        if (busy) {
+          // Nothing started here: back to idle, then catch up with the turn that is running.
+          setTurn((current) => (current.key === key ? IDLE_TURN : current));
+          void catchUp();
+          return "busy";
+        }
+        if (attachTaskId && refused) {
+          // The turn ended before it could be followed (or following it broke): read what it left.
+          void catchUp();
+        }
         // A stream that ended without saying how it went has still ended. The
         // machine leaves an already-finished turn alone, so this cannot overwrite
         // a failure or a cancellation that arrived first.
         if (!cancelWhenNamed) dispatch({ type: "settle" });
       }
+      return "sent";
     },
     // Keyed on the address, not the ref object — the ref is rebuilt every render,
     // and depending on it would rebuild `run` (and so the composer's handler) each
@@ -471,6 +529,14 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [key],
   );
+
+  // Follow the running turn a history read found, unless this page is already in a turn of its own.
+  useEffect(() => {
+    if (!attach || attach.key !== key || abortRef.current) return;
+    setAttach(null);
+    void run("", undefined, undefined, undefined, attach.taskId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attach, key]);
 
   const cancel = useCallback(async () => {
     const controller = abortRef.current;
@@ -554,6 +620,8 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
       const history = await getConversationClient().history(conversation);
       setTranscript((current) => mergeHistory(current, key, history.messages));
       setPending(history.awaitingReply ? { key, request: history.awaitingReply } : null);
+      // A turn running that this page is not following (a woken phone, another tab): follow it.
+      if (history.runningTaskId && !history.awaitingReply) follow(history.runningTaskId);
     } catch {
       // Silent on purpose: this is a background re-read of something already on
       // screen. A failed poll must not replace a readable transcript with an error,
