@@ -610,3 +610,7 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 - [x] Smoke: queue and send-after-turn; reload mid-turn keeps the queue and follows the turn to its answer;
   Send now; timer appears at 20 s, counts, survives a reload. Fake: "take your time" (4 s call), "long call" (25 s).
 - Note: a call stopped by Send now or Stop shows as failed in its block (existing rule for unfinished calls).
+
+## Round 18 — queued bubble without its label (2026-12-10), 0.1.18
+- [x] User: keep the dashed bubble and its Send now / Remove buttons, drop the "QUEUED" label. Screen readers
+  still hear "Queued:" before the text, inside the "Queued messages" region.

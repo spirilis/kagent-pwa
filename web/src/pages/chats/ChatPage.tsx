@@ -3,7 +3,7 @@
 // interactive-widget=resizes-content). The conversation logic is kagent's own (vendored useConversation).
 // Swipe left/right for the next/previous chat of the list it was opened from: the agent's chats, Recent (?from=recent)
 // or a schedule's runs (?schedule=).
-// A message sent while the agent is still working waits in a queue (shown as Queued, kept in this browser) and
+// A message sent while the agent is still working waits in a queue (a dashed bubble, kept in this browser) and
 // goes when the turn ends; "Send now" stops the running turn and sends it at once.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
@@ -295,8 +295,7 @@ function ChatView() {
           <section className="queued" aria-label="Queued messages">
             {queue.items.map((q) => (
               <div key={q.id} className="bubble bubble-user bubble-queued">
-                <span className="queued-tag">Queued</span>
-                <p className="queued-text">{q.text}</p>
+                <p className="queued-text"><span className="sr-only">Queued: </span>{q.text}</p>
                 <div className="queued-actions">
                   <button type="button" className="queued-btn" onClick={() => void sendNow(q.id)}>Send now</button>
                   <button type="button" className="queued-btn" aria-label="Remove queued message" onClick={() => queue.remove(q.id)}>Remove</button>
