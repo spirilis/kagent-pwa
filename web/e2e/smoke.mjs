@@ -713,6 +713,52 @@ try {
   await fits(p, 'egress policy')
   await shoot(p, 'phone-policy', { fullPage: true })
 
+  // Credential provider rules: both seeded forms show, a new one is refused while its name is reserved, then it
+  // saves, survives a reload, and switching it to a Secret drops the provider.
+  await tab(p, 'Egress')
+  await p.getByRole('link', { name: /github-app/ }).click()
+  await p.getByRole('heading', { name: 'github-app' }).waitFor()
+  {
+    const seen = await p.locator('.te-rule').evaluateAll((els) => els.map((el) => [
+      el.querySelector('.chip[aria-pressed="true"]')?.textContent, ...[...el.querySelectorAll('input')].map((i) => i.value)].join('|')))
+    check(JSON.stringify(seen) === JSON.stringify(['Credential provider|Authorization|token |github-app.example.com|my-org/token', 'Credential provider|Authorization||vault.example.com|legacy']),
+      'a policy with credential providers shows them, in the rules and the deprecated form', () => JSON.stringify(seen))
+  }
+  await fits(p, 'credential provider')
+  await shoot(p, 'phone-policy-provider', { fullPage: true })
+  const providerSpec = async () => JSON.stringify((await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/smoke-provider')).json()).spec)
+  await tab(p, 'Egress')
+  await p.getByText('New egress policy').click()
+  await p.getByRole('heading', { name: 'New egress policy' }).waitFor()
+  await p.getByLabel('Name', { exact: true }).fill('smoke-provider')
+  await p.getByLabel('Origin').fill('https://git.smoke.example.com')
+  await p.getByRole('button', { name: 'Add credential rule' }).click()
+  await p.getByLabel('Header').fill('Authorization')
+  await p.getByRole('button', { name: 'Credential provider' }).click()
+  await p.getByLabel('Provider name').fill('k8s.io')
+  await p.getByLabel('Path', { exact: true }).fill('my-org/token')
+  await p.getByText('kagent/my-org/token', { exact: true }).waitFor()
+  await p.getByRole('button', { name: 'Create policy' }).click()
+  await p.getByText('This provider name is reserved.').waitFor()
+  await p.getByLabel('Provider name').fill('github-app.example.com')
+  await fits(p, 'new credential provider')
+  await p.getByRole('button', { name: 'Create policy' }).click()
+  await p.getByRole('heading', { name: 'smoke-provider' }).waitFor()
+  let prov = await providerSpec()
+  check(prov === JSON.stringify({ destinations: [{ origin: 'https://git.smoke.example.com', rules: [{ header: 'Authorization', credentialProvider: { name: 'github-app.example.com', path: 'my-org/token' } }] }] }),
+    'a rule with a credential provider is created', () => prov)
+  await p.reload()
+  await p.getByLabel('Provider name').waitFor()
+  check(await p.getByLabel('Provider name').inputValue() === 'github-app.example.com' && await p.getByLabel('Path', { exact: true }).inputValue() === 'my-org/token'
+    && await p.getByRole('button', { name: 'Credential provider' }).getAttribute('aria-pressed') === 'true', 'the credential provider survives a reload')
+  await p.getByRole('button', { name: 'Existing Secret' }).click()
+  await p.getByLabel('Secret', { exact: true }).fill('git-token')
+  await p.getByLabel('Key', { exact: true }).fill('token')
+  await p.getByRole('button', { name: 'Save policy' }).click()
+  await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+  prov = await providerSpec()
+  check(prov.includes('"secretKeyRef":{"name":"git-token","key":"token"}') && !prov.includes('credentialProvider'), 'switching the rule to a Secret drops the provider', () => prov)
+
   // Typed-in credential: the value goes to <policy>-userui-manual (owned by the policy), the rule points at it,
   // and the value never reaches the controller.
   const VALUE1 = 'typed-S3cret-one', VALUE2 = 'typed-S3cret-two', VALUE3 = 'typed-S3cret-three'

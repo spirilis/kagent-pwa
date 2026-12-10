@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   check(ready.length === agents.agents.length - 1, "exactly one agent is not ready");
   check((await client(AgentTemplateService).listAgentTemplates({}, alice)).agentTemplates.length >= 3, "ListAgentTemplates");
   check((await client(ToolService).listToolServers({}, alice)).toolServers.length === 3, "ListToolServers");
-  check((await client(EgressPolicyService).listEgressPolicies({ namespace: "kagent" }, alice)).egressPolicies.length === 2, "ListEgressPolicies(kagent)");
+  check((await client(EgressPolicyService).listEgressPolicies({ namespace: "kagent" }, alice)).egressPolicies.length === 3, "ListEgressPolicies(kagent)");
 
   console.log("session + streaming turn");
   const tenant = "kagent/k8s-agent";
@@ -206,6 +206,14 @@ async function main(): Promise<void> {
   const rv = (egress.resource!.value!.metadata as { resourceVersion: string }).resourceVersion;
   await expectCode(client(EgressPolicyService).updateEgressPolicy({ ref: egressRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "EgressPolicy", value: { ...egressValue, metadata: { name: "slack-api", resourceVersion: "1" } } } }, alice), Code.Aborted, "UpdateEgressPolicy with a stale resourceVersion");
   await client(EgressPolicyService).updateEgressPolicy({ ref: egressRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "EgressPolicy", value: { ...egressValue, metadata: { name: "slack-api", resourceVersion: rv } } } }, alice);
+  for (const [what, credential] of [
+    ["a reserved credential provider", { credentialProvider: { name: "k8s.io", path: "a/b" } }],
+    ["a credential provider path leaving the namespace", { credentialProvider: { name: "vault.example.com", path: "../other/token" } }],
+    ["a credential provider and a Secret", { credentialProvider: { name: "vault.example.com", path: "token" }, secretKeyRef: { name: "a", key: "b" } }],
+  ] as const) {
+    const value = { metadata: { name: "slack-api" }, spec: { destinations: [{ origin: "https://slack.com", rules: [{ header: "Authorization", ...credential }] }] } };
+    await expectCode(client(EgressPolicyService).updateEgressPolicy({ ref: egressRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "EgressPolicy", value } }, alice), Code.InvalidArgument, `UpdateEgressPolicy with ${what}`);
+  }
   await client(EgressPolicyService).deleteEgressPolicy({ ref: egressRef }, alice);
   await expectCode(client(EgressPolicyService).getEgressPolicy({ ref: egressRef }, alice), Code.NotFound, "Egress create/update/delete round trip");
 

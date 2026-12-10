@@ -279,6 +279,13 @@ function seedResources(): void {
         { origin: "https://*.githubusercontent.com" },
       ],
     }),
+    egressPolicy(NAMESPACE, "github-app", {
+      destinations: [
+        { origin: "https://git.example.com", rules: [{ header: "Authorization", prefix: "token ", credentialProvider: { name: "github-app.example.com", path: "my-org/token" } }] },
+        // The deprecated single-credential form.
+        { origin: "https://git-legacy.example.com", authentication: { header: "Authorization", credentialProvider: { name: "vault.example.com", path: "legacy" } } },
+      ],
+    }),
     egressPolicy(NAMESPACE, "internal-tools", {
       destinations: [{
         origin: "https://tools.internal.example.com",

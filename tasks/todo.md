@@ -614,3 +614,14 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 ## Round 18 — queued bubble without its label (2026-12-10), 0.1.18
 - [x] User: keep the dashed bubble and its Send now / Remove buttons, drop the "QUEUED" label. Screen readers
   still hear "Queued:" before the text, inside the "Queued messages" region.
+
+## Round 19 — credential providers in egress rules (2026-12-10), 0.1.19
+- [x] kagent (merge of upstream #3967) added a third rule credential, `credentialProvider {name, path}`. The app
+  loaded such a rule as an empty "Existing Secret"; it now has its own chip, "Credential provider", and fields.
+- [x] Validation mirrors the CRD: DNS name, reserved `k8s.io` / `kagent.dev`, path segments (no `/x`, no `..`).
+- [x] Fake: admits it with the CRD's checks, seeds `github-app` (both forms). egress:check: round trip and
+  accept/reject table. Smoke: show, refuse a reserved name, create, reload, switch to a Secret.
+- Not done: workspace repositories gained the same field (AgentDetails shows only URLs).
+- Verified: `make test vet`, fake typecheck, fake selftest 51/51, `make ui-test` all passed (second run: the first
+  stopped at startup with "the fake controller exited" although the fake came up; looks like a race in WAIT_UP's
+  first `kill -0 -$fake`). Screenshot read. Not tried on a real cluster.

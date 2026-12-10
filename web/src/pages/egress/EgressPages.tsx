@@ -88,7 +88,7 @@ export function PolicyNewPage() {
           <input id="pol-name" className="input mono" autoCapitalize="none" spellCheck={false} placeholder="github-api"
             value={draft.name} onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value.toLowerCase() }))} />
         </div>
-        <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined} manual={{ enabled: manualEnabled }} />
+        <DestinationsEditor draft={{ ...draft, namespace: ns }} setDraft={setDraft} issues={tried ? issues : undefined} manual={{ enabled: manualEnabled }} />
         {tried && issues.policy.map((p) => <Problem key={p} text={p} />)}
         <button type="submit" className="btn btn-ink btn-block" disabled={save.isPending}>Create policy</button>
       </form>

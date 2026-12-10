@@ -486,6 +486,17 @@ const egressMessage = (p: K8sObject) => ({
   resource: structured("EgressPolicy", p),
 });
 
+/** The CRD's patterns and reserved names for a credential provider. */
+function admitProvider(path: string, { name, path: credential }: Json) {
+  if (typeof name !== "string" || name.length > 253 || !/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$/.test(name)) {
+    throw invalid(`${path}.name: Invalid value`);
+  }
+  if (name === "k8s.io" || name === "kagent.dev" || name.endsWith(".kagent.dev")) throw invalid(`${path}.name: this credential provider name is reserved`);
+  if (typeof credential !== "string" || credential.length > 512 || !/^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/.test(credential)) {
+    throw invalid(`${path}.path: Invalid value`);
+  }
+}
+
 function admitEgress(ref: { namespace: string; name: string }, value: K8sObject): Json {
   const destinations = ((value.spec ?? {}) as Json).destinations;
   if (!Array.isArray(destinations) || destinations.length === 0) {
@@ -495,11 +506,14 @@ function admitEgress(ref: { namespace: string; name: string }, value: K8sObject)
     if (typeof d.origin !== "string" || !/^https?:\/\//.test(d.origin)) {
       throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].origin: must be an http(s) origin`);
     }
-    for (const [j, r] of ((d.rules as Json[] | undefined) ?? []).entries()) {
-      const sources = Number(r.secretKeyRef !== undefined) + Number(r.actorJwt !== undefined);
+    const rules = ((d.rules as Json[] | undefined) ?? []).map((r, j) => [`rules[${j}]`, r] as const);
+    for (const [at, r] of d.authentication ? [...rules, ["authentication", d.authentication as Json] as const] : rules) {
+      const path = `EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].${at}`;
+      const sources = [r.secretKeyRef, r.actorJwt, r.credentialProvider].filter((s) => s !== undefined).length;
       if (typeof r.header !== "string" || !r.header || sources !== 1) {
-        throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].rules[${j}]: exactly one of secretKeyRef or actorJwt, and a header, are required`);
+        throw invalid(`${path}: exactly one of the fields in [secretKeyRef actorJwt credentialProvider] must be set, and a header`);
       }
+      if (r.credentialProvider) admitProvider(`${path}.credentialProvider`, r.credentialProvider as Json);
     }
   }
   return { destinations };

@@ -89,11 +89,14 @@ export interface RemoteMCPServerSpec {
 }
 export type RemoteMCPServerCR = CR<RemoteMCPServerSpec>
 
+/** Exactly one of `secretKeyRef`, `actorJwt` or `credentialProvider`. */
 export interface EgressRule {
   header: string
   prefix?: string
   secretKeyRef?: { name: string; key: string }
   actorJwt?: { audiences: string[]; expirationSeconds?: number }
+  /** One credential of an external provider; the policy's namespace always precedes `path`. */
+  credentialProvider?: { name: string; path: string }
 }
 
 export interface EgressDestination {

@@ -9,7 +9,8 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
   kept in the browser.
 - **Schedules**: pause, run now, and edit the prompt and the timing.
 - **Tools**: RemoteMCPServers, and binding them to agents and agent templates.
-- **Egress**: EgressPolicies, including credentials typed straight into the form (see below).
+- **Egress**: EgressPolicies. A rule's credential is a Secret, an Actor JWT, an external
+  [credential provider](#credential-providers), or a value typed straight into the form (see below).
 - **Me**: who you are, and the theme (System, Light or Dark, saved per device).
 
 Chats are titled for you after each turn (see [Chat titles](#chat-titles)); tap a chat's title to rename it.
@@ -118,6 +119,14 @@ before.
 the first action that should need the user's own RoleBinding: a SubjectAccessReview (`create`/`update` on
 `secrets` in the namespace, as the user) before the write. The endpoint already goes through the same
 `Authorizer` hook as the RPCs.
+
+## Credential providers
+
+A rule can take its credential from a provider outside Kubernetes (kagent's `credentialProvider`): choose
+**Credential provider** and enter its name and a path. The gateway asks that provider for
+`<policy namespace>/<path>`. An administrator registers providers with the Substrate egress gateway; neither
+kagent nor kagent-pwa checks that one exists, so a wrong name shows up as failed requests. It needs a kagent
+whose EgressPolicy CRD has the field (upstream #3967); an older one refuses the save.
 
 ## Chat titles
 
@@ -331,7 +340,7 @@ Keep the session key: a new one signs everyone out. The Ingress keeps streamed c
 | `make dev` | Runs the fake controller plus the server at http://127.0.0.1:18080/ui/; sign in as `smoke` / `smoke-test-password-0123` |
 | `make phone` | `make dev`, published on your LAN for a real phone (below) |
 | `make ui-test` | The browser smoke test: Galaxy S26 Ultra, 1440 px and 2560 px, run against the real server and the fake controller in the Playwright image, on their own ports (28080/28083), so it works while `make dev` is up. Screenshots, light and dark, land in `web/e2e-shots/` |
-| `make test vet` | Go tests, the typed-in key check (`npm run egress:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
+| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
 | `npm --prefix web run fake:selftest` | Checks the fake controller against a running instance |
 | `make sync` | Re-vendors kagent's generated clients and its conversation layer from `../kagent/kagent` (`KAGENT_SRC=…`) |
 

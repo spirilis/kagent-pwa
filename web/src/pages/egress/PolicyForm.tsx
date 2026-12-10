@@ -36,7 +36,7 @@ export function DestinationsEditor({ draft, setDraft, issues, manual }: {
       {draft.destinations.length === 0 && <p className="hint">No destinations yet.</p>}
       {draft.destinations.map((d, i) => (
         <DestinationCard key={d.id} dest={d} index={i} problems={issues?.destinations[d.id]} ruleIssues={issues?.rules}
-          manual={manual} keys={keys} secretName={secretName}
+          manual={manual} keys={keys} secretName={secretName} namespace={draft.namespace}
           onChange={(f) => setDest(d.id, f)}
           onRemove={() => setDraft((cur) => ({ ...cur, destinations: cur.destinations.filter((x) => x.id !== d.id) }))} />
       ))}
@@ -44,7 +44,7 @@ export function DestinationsEditor({ draft, setDraft, issues, manual }: {
   )
 }
 
-function DestinationCard({ dest, index, problems, ruleIssues, manual, keys, secretName, onChange, onRemove }: {
+function DestinationCard({ dest, index, problems, ruleIssues, manual, keys, secretName, namespace, onChange, onRemove }: {
   dest: DestinationDraft
   index: number
   problems?: string[]
@@ -52,6 +52,7 @@ function DestinationCard({ dest, index, problems, ruleIssues, manual, keys, secr
   manual: ManualSecrets
   keys: Map<number, string>
   secretName: string
+  namespace: string
   onChange: (f: (d: DestinationDraft) => DestinationDraft) => void
   onRemove: () => void
 }) {
@@ -82,19 +83,20 @@ function DestinationCard({ dest, index, problems, ruleIssues, manual, keys, secr
       )}
       {dest.rules.map((r) => (
         <RuleEditor key={r.id} rule={r} problems={ruleIssues?.[r.id]} onChange={(patch) => setRule(r.id, patch)}
-          manual={manual} manualKey={keys.get(r.id)} secretName={secretName}
+          manual={manual} manualKey={keys.get(r.id)} secretName={secretName} namespace={namespace}
           onRemove={() => onChange((d) => ({ ...d, rules: d.rules.filter((x) => x.id !== r.id) }))} />
       ))}
     </div>
   )
 }
 
-function RuleEditor({ rule, problems, manual, manualKey, secretName, onChange, onRemove }: {
+function RuleEditor({ rule, problems, manual, manualKey, secretName, namespace, onChange, onRemove }: {
   rule: RuleDraft
   problems?: string[]
   manual: ManualSecrets
   manualKey?: string
   secretName: string
+  namespace: string
   onChange: (patch: Partial<RuleDraft>) => void
   onRemove: () => void
 }) {
@@ -119,6 +121,7 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, onChange, o
         )}
         <button type="button" className="chip te-chip" aria-pressed={rule.credential === 'secret'} onClick={() => onChange({ credential: 'secret' })}>Existing Secret</button>
         <button type="button" className="chip te-chip" aria-pressed={rule.credential === 'jwt'} onClick={() => onChange({ credential: 'jwt' })}>Actor JWT</button>
+        <button type="button" className="chip te-chip" aria-pressed={rule.credential === 'provider'} onClick={() => onChange({ credential: 'provider' })}>Credential provider</button>
       </div>
       {rule.credential === 'manual' ? (
         <ManualValue rule={rule} manual={manual} manualKey={manualKey} secretName={secretName} onChange={onChange} id={id('v')} />
@@ -135,6 +138,23 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, onChange, o
               value={rule.secretKey} onChange={(e) => onChange({ secretKey: e.target.value })} />
           </div>
         </div>
+      ) : rule.credential === 'provider' ? (
+        <>
+          <div className="field">
+            <label htmlFor={id('pn')}>Provider name</label>
+            <input id={id('pn')} className="input mono" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="vault.example.com"
+              value={rule.providerName} onChange={(e) => onChange({ providerName: e.target.value })} />
+          </div>
+          <div className="field">
+            <label htmlFor={id('pp')}>Path</label>
+            <input id={id('pp')} className="input mono" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="my-org/token"
+              value={rule.providerPath} onChange={(e) => onChange({ providerPath: e.target.value })} />
+          </div>
+          <p className="hint">
+            The egress gateway asks this provider, which must be registered with it, for{' '}
+            <span className="mono te-wrap">{namespace}/{rule.providerPath.trim() || '<path>'}</span>.
+          </p>
+        </>
       ) : (
         <>
           <div className="field">

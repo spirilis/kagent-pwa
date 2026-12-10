@@ -33,8 +33,11 @@ export const refersTo = (a: AgentCR, p: { namespace?: string; name: string }) =>
 
 // ---------- draft ----------
 
-/** secret: a Secret that already exists; manual: a value typed here, kept in <policy>-userui-manual; jwt. */
-export type Credential = 'secret' | 'manual' | 'jwt'
+/**
+ * secret: a Secret that already exists; manual: a value typed here, kept in <policy>-userui-manual; jwt: an Actor
+ * JWT; provider: an external credential provider registered with the egress gateway.
+ */
+export type Credential = 'secret' | 'manual' | 'jwt' | 'provider'
 
 /** The Secret kagent-pwa keeps typed-in credentials in, one per policy (server: internal/manualsecret). */
 export const manualSecretName = (policy: string) => `${policy}-userui-manual`
@@ -54,6 +57,8 @@ export interface RuleDraft {
   audiences: string
   /** Seconds as typed; empty means the CRD default (900). */
   expiration: string
+  providerName: string
+  providerPath: string
 }
 
 export interface DestinationDraft {
@@ -72,7 +77,7 @@ let nextId = 1
 
 export const emptyRule = (manual = false): RuleDraft => ({
   id: nextId++, header: '', prefix: '', credential: manual ? 'manual' : 'secret',
-  secretName: '', secretKey: '', value: '', storedKey: '', audiences: '', expiration: '',
+  secretName: '', secretKey: '', value: '', storedKey: '', audiences: '', expiration: '', providerName: '', providerPath: '',
 })
 export const emptyDestination = (): DestinationDraft => ({ id: nextId++, origin: 'https://', rules: [] })
 
@@ -82,13 +87,15 @@ const ruleDraft = (r: EgressRule, policy: string): RuleDraft => {
     id: nextId++,
     header: r.header,
     prefix: r.prefix ?? '',
-    credential: r.actorJwt ? 'jwt' : manual ? 'manual' : 'secret',
+    credential: r.credentialProvider ? 'provider' : r.actorJwt ? 'jwt' : manual ? 'manual' : 'secret',
     secretName: manual ? '' : r.secretKeyRef?.name ?? '',
     secretKey: manual ? '' : r.secretKeyRef?.key ?? '',
     value: '',
     storedKey: manual ? r.secretKeyRef!.key : '',
     audiences: (r.actorJwt?.audiences ?? []).join(', '),
     expiration: r.actorJwt?.expirationSeconds?.toString() ?? '',
+    providerName: r.credentialProvider?.name ?? '',
+    providerPath: r.credentialProvider?.path ?? '',
   }
 }
 
@@ -159,7 +166,9 @@ export function ruleFromDraft(r: RuleDraft, policy = '', key = ''): EgressRule {
       ? { secretKeyRef: { name: r.secretName.trim(), key: r.secretKey.trim() } }
       : r.credential === 'manual'
         ? { secretKeyRef: { name: manualSecretName(policy), key } }
-        : { actorJwt: { audiences: splitAudiences(r.audiences), ...(seconds ? { expirationSeconds: Number(seconds) } : {}) } }),
+        : r.credential === 'provider'
+          ? { credentialProvider: { name: r.providerName.trim(), path: r.providerPath.trim() } }
+          : { actorJwt: { audiences: splitAudiences(r.audiences), ...(seconds ? { expirationSeconds: Number(seconds) } : {}) } }),
   }
 }
 
@@ -191,10 +200,14 @@ export function resourceFromDraft(d: PolicyDraft, existing?: EgressPolicyCR): Eg
 
 // ---------- validation (kagent's rules) ----------
 
-export const LIMITS = { destinations: 64, rules: 16, origin: 270, header: 256, prefix: 256, audiences: 16, audience: 512, minExp: 300, maxExp: 3600, typedValues: 64 }
+export const LIMITS = { destinations: 64, rules: 16, origin: 270, header: 256, prefix: 256, audiences: 16, audience: 512, minExp: 300, maxExp: 3600, providerName: 253, providerPath: 512, typedValues: 64 }
 const LABEL = '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
 const PORT = '(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?'
 const ORIGIN = new RegExp(`^https?://(\\*\\.(${LABEL}\\.)+|(${LABEL}\\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?${PORT}$`)
+const PROVIDER_NAME = new RegExp(`^${LABEL}(\\.${LABEL})*$`)
+const PROVIDER_PATH = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/
+/** Provider names kagent keeps for Kubernetes Secrets and for itself. */
+const isReservedProvider = (name: string) => name === 'k8s.io' || name === 'kagent.dev' || name.endsWith('.kagent.dev')
 const HEADER_TOKEN = /^[!#$%&'*+.^_|~0-9A-Za-z-]+$/
 // Tab is allowed; every other control character is not.
 // eslint-disable-next-line no-control-regex
@@ -225,6 +238,16 @@ function ruleProblems(r: EgressRule): string[] {
     if (audiences.includes(RESERVED_AUDIENCE)) p.push(`The ${RESERVED_AUDIENCE} audience is reserved.`)
     if (exp !== undefined && (!Number.isInteger(exp) || exp < LIMITS.minExp || exp > LIMITS.maxExp)) {
       p.push(`Token lifetime must be ${LIMITS.minExp} to ${LIMITS.maxExp} seconds.`)
+    }
+  }
+  if (r.credentialProvider) {
+    const { name, path } = r.credentialProvider
+    if (!name) p.push('Enter the provider name.')
+    else if (name.length > LIMITS.providerName || !PROVIDER_NAME.test(name)) p.push('The provider name must be a lowercase DNS name, like vault.example.com.')
+    else if (isReservedProvider(name)) p.push('This provider name is reserved.')
+    if (!path) p.push('Enter the provider path.')
+    else if (path.length > LIMITS.providerPath || !PROVIDER_PATH.test(path)) {
+      p.push('The provider path uses letters, numbers, dots, hyphens and underscores, in parts split by a slash.')
     }
   }
   return p

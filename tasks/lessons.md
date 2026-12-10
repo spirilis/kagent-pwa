@@ -50,3 +50,6 @@ saw the multi-part shape.
 - When porting parsing code, diff every join/split/trim against the original line by line.
 - Make the fake produce each shape the real system is known to store (here: pieces with and without the final
   replacement), and keep a unit test with the awkward shape.
+
+- "Our local kagent" is `../kagent/kagent` (sync-kagent.py's default), not `kagent.main` or the k8s folders. Read it
+  directly, and check for a staged, unfinished merge: `git log`/`git diff HEAD` alone can miss the newest upstream work.

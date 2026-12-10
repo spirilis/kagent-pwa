@@ -1,6 +1,6 @@
-// The Secret keys of typed-in egress credentials, over several rules and destinations: npm run egress:check
-// (also part of `make test`). Exits non-zero on a failure.
-import { manualKeys, specFromDraft, draftIssues, emptyRule, type PolicyDraft, type RuleDraft } from '../src/pages/egress/egress'
+// The Secret keys of typed-in egress credentials, over several rules and destinations, and credential providers:
+// npm run egress:check (also part of `make test`). Exits non-zero on a failure.
+import { manualKeys, specFromDraft, draftFromPolicy, draftIssues, emptyRule, type PolicyDraft, type RuleDraft } from '../src/pages/egress/egress'
 let fails = 0
 const ok = (c: boolean, what: string) => { console.log(`${c ? 'PASS' : 'FAIL'} ${what}`); if (!c) fails++ }
 const rule = (header: string, over: Partial<RuleDraft> = {}): RuleDraft => ({ ...emptyRule(true), header, value: 'v', ...over })
@@ -38,4 +38,30 @@ ok([...k4.values()].every((x) => x.length <= 253) && new Set(k4.values()).size =
 const many = draft(Array.from({ length: 5 }, (_, i) => [`https://h${i}.example`, Array.from({ length: 14 }, (_, j) => rule(`X-H${j}`))] as [string, RuleDraft[]]))
 ok(draftIssues(many).policy.some((p) => p.includes('64 typed-in values')), '70 typed-in rules: the form says at most 64')
 ok(!draftIssues(d).policy.some((p) => p.includes('typed-in')), '6 typed-in rules: no complaint')
+// Credential providers: loaded and written back as they were, in both forms, next to other kinds of rule.
+const auth = { header: 'Authorization', prefix: 'token ', credentialProvider: { name: 'github-app.example.com', path: 'my-org/token' } }
+const key = { header: 'X-Key', secretKeyRef: { name: 's', key: 'k' } }
+const jwt = { header: 'X-Jwt', actorJwt: { audiences: ['a'] } }
+const policy = (destinations: object[]) => draftFromPolicy({ metadata: { name: 'p', namespace: 'kagent' }, spec: { destinations } } as Parameters<typeof draftFromPolicy>[0])
+const same = (got: unknown, want: unknown, what: string) => ok(JSON.stringify(got) === JSON.stringify(want), `${what}: ${JSON.stringify(got)}`)
+const both = policy([{ origin: 'https://a.example', rules: [auth, key, jwt] }])
+same(specFromDraft(both).destinations, [{ origin: 'https://a.example', rules: [auth, key, jwt] }], 'a provider rule among others round-trips')
+same(both.destinations[0].rules.map((r) => r.credential), ['provider', 'secret', 'jwt'], 'each rule loads as its own kind')
+same(specFromDraft(policy([{ origin: 'https://a.example', authentication: auth }])).destinations, [{ origin: 'https://a.example', rules: [auth] }], 'a provider in the deprecated authentication is written back as rules')
+
+// Accepted and refused as kagent's CRD does.
+for (const [name, path, want] of [
+  ['github-app.example.com', 'my-org/token', ''], ['vault', 't', ''], ['notkagent.dev', 'a.b/c_d/e-f', ''],
+  ['', 'token', 'Enter the provider name'], ['vault.example.com', '', 'Enter the provider path'],
+  ['k8s.io', 'default/s/k', 'reserved'], ['kagent.dev', 't', 'reserved'], ['caller-token.kagent.dev', 't', 'reserved'],
+  ['vault.example.com:8443', 't', 'lowercase DNS name'], ['Vault.example.com', 't', 'lowercase DNS name'], ['x.'.repeat(127) + 'x', 't', 'lowercase DNS name'],
+  ['vault.example.com', '/token', 'parts split by a slash'], ['vault.example.com', 'token/', 'parts split by a slash'],
+  ['vault.example.com', '../other/token', 'parts split by a slash'], ['vault.example.com', 'a/%2e%2e/b', 'parts split by a slash'], ['vault.example.com', 'x'.repeat(513), 'parts split by a slash'],
+] as const) {
+  const bad = draftIssues(draft([['https://a.example', [rule('Authorization', { credential: 'provider', value: '', providerName: name, providerPath: path })]]]), false)
+  const said = Object.values(bad.rules).flat().join(' ')
+  ok(want ? bad.count === 1 && said.includes(want) : bad.count === 0, `provider ${name.slice(0, 30)} ${path.slice(0, 20)}: ${said || 'accepted'}`)
+}
+const wild = draftIssues(draft([['https://*.example.com', [rule('Authorization', { credential: 'provider', value: '', providerName: 'vault.example.com', providerPath: 't' })]]]), false)
+ok(Object.values(wild.destinations).flat().some((x) => x.includes('wildcard')), 'a provider rule on a wildcard origin is refused')
 process.exit(fails ? 1 : 0)
