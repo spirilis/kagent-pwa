@@ -663,3 +663,12 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
   agents and templates round-trip unchanged and none is refused (read-only, `e2e/roundtrip-live.check.ts`).
 - Not done: editing outputSchema, promptTemplate, workspace; renaming.
 
+## Round 23 — let the reader scroll up mid-stream (2026-12-11), 0.1.23
+- [x] Report: while tokens streamed, the chat kept jumping to the bottom, even while scrolling up.
+- [x] `useFollowBottom` (ChatPage): following stops at once on an upward scroll, wheel, finger drag (vertical
+  only, so a swipe to the next chat doesn't count) or ArrowUp/PageUp/Home; it resumes when the page reaches the
+  bottom (within 32 px) by any means, and when the user sends a message. Each chat starts following.
+- [x] Fake: "write at length" streams a 30-paragraph answer in 100 pieces (~8 s).
+- Verified: `make ui-test` all passed, including: follows while streaming; a touch drag up mid-stream stays put
+  for 1.2 s while words arrive; back at the bottom it follows again and ends there.
+

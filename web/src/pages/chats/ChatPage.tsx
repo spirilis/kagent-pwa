@@ -146,12 +146,19 @@ function ChatView() {
     onCancel: () => move(0, !reducedMotion()),
   })
 
-  // Keep the newest words in view as they stream.
+  // Keep the newest words in view as they stream, unless the user has scrolled up to read: then the page stays
+  // where they put it until they scroll back to the bottom (or send a message).
+  const following = useFollowBottom()
   const last = conv.messages.at(-1)
   const lastLen = last ? JSON.stringify(last.parts).length : 0
+  const lastRole = last?.role
+  const count = conv.messages.length
+  const seenCount = useRef(0)
   useLayoutEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' })
-  }, [conv.messages.length, lastLen, conv.pendingQuestion, queue.items.length])
+    if (count > seenCount.current && lastRole === 'user') following.current = true
+    seenCount.current = count
+    if (following.current) end.current?.scrollIntoView({ block: 'end' })
+  }, [count, lastLen, lastRole, conv.pendingQuestion, queue.items.length, following])
 
   // A phone that slept dropped the stream; when it wakes, read what happened meanwhile.
   const { refreshTranscript } = conv
@@ -595,3 +602,58 @@ function useNow(on: boolean): number {
   }, [on])
   return on ? now : 0
 }
+
+/** How close to the bottom (px) counts as at the bottom. */
+const BOTTOM_SLACK = 32
+
+/**
+ * Whether the transcript follows new text. A scroll, swipe or wheel upward stops it at once (so the next streamed
+ * token can't pull the page back down); reaching the bottom again, by any means, resumes it.
+ */
+function useFollowBottom() {
+  const following = useRef(true)
+  useEffect(() => {
+    const doc = document.documentElement
+    const atBottom = () => doc.scrollHeight - (window.scrollY + window.innerHeight) <= BOTTOM_SLACK
+    let lastY = window.scrollY
+    let touch: { x: number; y: number } | undefined
+    const onScroll = () => {
+      const y = window.scrollY
+      if (atBottom()) following.current = true
+      // Upward, and not merely the browser clamping after the content shrank.
+      else if (y < lastY - 2) following.current = false
+      lastY = y
+    }
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) following.current = false
+    }
+    const onTouchStart = (e: TouchEvent) => {
+      const t = e.touches[0]
+      touch = t && { x: t.clientX, y: t.clientY }
+    }
+    const onTouchMove = (e: TouchEvent) => {
+      const t = e.touches[0]
+      if (!touch || !t) return
+      const dy = t.clientY - touch.y
+      // The finger moving down drags the page up; a sideways swipe (to the next chat) is not reading back.
+      if (dy > 6 && dy > Math.abs(t.clientX - touch.x)) following.current = false
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) && !(e.target as Element | null)?.closest?.('input, textarea, select')) following.current = false
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('wheel', onWheel, { passive: true })
+    window.addEventListener('touchstart', onTouchStart, { passive: true })
+    window.addEventListener('touchmove', onTouchMove, { passive: true })
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('wheel', onWheel)
+      window.removeEventListener('touchstart', onTouchStart)
+      window.removeEventListener('touchmove', onTouchMove)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+  return following
+}
+

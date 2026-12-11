@@ -104,6 +104,8 @@ interface Script {
   before?: { tool: string; args: Json; result: Json; ms: number }[];
   /** How long the main call takes (default DELAY.tool). */
   ms?: number;
+  /** Stream the answer in this many pieces (default 6). */
+  pieces?: number;
 }
 
 function templateSpecOf(agent: K8sObject | undefined): Json {
@@ -140,6 +142,15 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
       tool: "k8s_get_pods", args: { namespace: "default" }, ms: 25_000,
       result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
       answer: `Finally done with "${subject}".`,
+    };
+  }
+  if (/\bwrite at length\b/i.test(prompt)) {
+    // A long answer streamed over ~8 s: taller than a phone screen, so a test can scroll up while it grows.
+    return {
+      tool: "k8s_get_pods", args: { namespace: "default" },
+      result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
+      answer: Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: the web pod is Running, and here is more about it so the answer runs long.`).join("\n\n"),
+      pieces: 100,
     };
   }
   if (/\btake your time\b/i.test(prompt)) {
@@ -312,9 +323,9 @@ class Emitter {
   /** Streams text in pieces. whole: the last frame repeats the full text (append=false), so the stored
    * artifact holds one part; without it the stored artifact keeps one text part per piece, as kagent stored
    * the titler's replies live (a reader must concatenate the parts, not put each on its own line). */
-  async stream(text: string, whole = true): Promise<void> {
+  async stream(text: string, whole = true, count?: number): Promise<void> {
     const id = uuidv7();
-    const pieces = chunks(text);
+    const pieces = chunks(text, count);
     for (let i = 0; i < pieces.length; i += 1) {
       this.artifact(artifact([textPart(pieces[i])], Date.now(), id), i > 0, !whole && i === pieces.length - 1);
       await this.pause(DELAY.chunk);
@@ -393,7 +404,7 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
   await out.pause(script.ms ?? DELAY.tool);
   out.artifact(artifact([toolResult(callId, script.tool, script.result)]), false, true);
   await out.pause(DELAY.tool);
-  await out.stream(script.answer);
+  await out.stream(script.answer, true, script.pieces);
   out.finish(status(TaskState.COMPLETED));
 }
 

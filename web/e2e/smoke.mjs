@@ -364,6 +364,28 @@ try {
   await fits(p, 'chat')
   await shoot(p, 'phone-chat')
 
+  // Streaming follows the bottom, until the reader scrolls up; back at the bottom, it follows again.
+  const gap = () => p.evaluate(() => Math.round(document.documentElement.scrollHeight - (window.scrollY + window.innerHeight)))
+  await msg.fill('Please write at length about the pods')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.locator('.bubble-agent').last().getByText('Paragraph 8:').waitFor({ timeout: 10000 })
+  const g1 = await gap()
+  check(g1 <= 32, 'a long answer keeps its newest words in view as it streams', () => `gap ${g1}`)
+  await touchDrag(p, { x: 200, y: 250 }, { x: 200, y: 650 })
+  const readAt = await p.evaluate(() => window.scrollY)
+  await p.waitForTimeout(1200)
+  const stillAt = await p.evaluate(() => window.scrollY)
+  const g2 = await gap()
+  check(await p.getByRole('button', { name: 'Stop' }).isVisible() && Math.abs(stillAt - readAt) < 4 && g2 > 100,
+    'scrolled up mid-stream, the page stays put while words keep coming', () => `${readAt} -> ${stillAt}, gap ${g2}`)
+  await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+  await p.waitForTimeout(800)
+  const g3 = await gap()
+  check(await p.getByRole('button', { name: 'Stop' }).isVisible() && g3 <= 32, 'scrolled back to the bottom, it follows the stream again', () => `gap ${g3}`)
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 20000 })
+  const g4 = await gap()
+  check(g4 <= 32, 'and ends at the bottom', () => `gap ${g4}`)
+
   // A turn with a failing call: the block updates in place, with finished/failed counts once one failed.
   const runsBefore = await p.locator('.toolrun').count()
   await msg.fill('Any warnings in kagent?')
