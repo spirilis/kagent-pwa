@@ -1,6 +1,7 @@
 // The destinations of an egress policy, one card each, with their credential rules. A multi-field form with
 // one Save at the bottom; problems show once Save has been tried, next to the card they belong to.
 import type { Dispatch, SetStateAction } from 'react'
+import { useCredentialProviders } from '../../api'
 import { Cross, Plus } from '../../components/Icons'
 import {
   emptyDestination, emptyRule, isWildcard, LIMITS, manualKeys, manualSecretName,
@@ -140,11 +141,7 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, namespace, 
         </div>
       ) : rule.credential === 'provider' ? (
         <>
-          <div className="field">
-            <label htmlFor={id('pn')}>Provider name</label>
-            <input id={id('pn')} className="input mono" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="vault.example.com"
-              value={rule.providerName} onChange={(e) => onChange({ providerName: e.target.value })} />
-          </div>
+          <ProviderName id={id('pn')} value={rule.providerName} onChange={(providerName) => onChange({ providerName })} />
           <div className="field">
             <label htmlFor={id('pp')}>Path</label>
             <input id={id('pp')} className="input mono" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="my-org/token"
@@ -173,6 +170,27 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, namespace, 
       <div className="row-actions">
         <button type="button" className="btn btn-sm btn-danger te-btn" onClick={onRemove}>Remove rule</button>
       </div>
+    </div>
+  )
+}
+
+/** A dropdown of the names the server lists, or a text box when it lists none. A rule that already names another
+ * provider keeps it, as an option of its own. */
+function ProviderName({ id, value, onChange }: { id: string; value: string; onChange: (name: string) => void }) {
+  const names = useCredentialProviders()
+  return (
+    <div className="field">
+      <label htmlFor={id}>Provider name</label>
+      {names.length > 0 ? (
+        <select id={id} className="input mono" value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">Choose a provider…</option>
+          {value && !names.includes(value) && <option value={value}>{value} (not listed)</option>}
+          {names.map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      ) : (
+        <input id={id} className="input mono" inputMode="url" autoCapitalize="none" spellCheck={false} placeholder="vault.example.com"
+          value={value} onChange={(e) => onChange(e.target.value)} />
+      )}
     </div>
   )
 }

@@ -36,6 +36,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/api/v1/whoami", Handler: (*Server).whoami},
 	{Method: "GET", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).getEgressSecret},
 	{Method: "PUT", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).putEgressSecret},
+	{Method: "GET", Pattern: "/api/v1/credential-providers", Handler: (*Server).credentialProviders},
 	// Chat titles: worked by one replica (the titler Lease); the others forward these three to it.
 	{Method: "POST", Pattern: "/api/v1/chats/{id}/title", Handler: titleRoute((*Server).requestTitle)},
 	{Method: "GET", Pattern: "/api/v1/titles", Handler: titleRoute((*Server).titleStatus)},
@@ -50,6 +51,8 @@ type Server struct {
 	Asserter *upstream.Asserter // shows the user how the controller will see them
 	// Namespace is the one namespace the UI works in.
 	Namespace string
+	// CredentialProviders are the provider names the egress form offers (none: the user types one).
+	CredentialProviders []string
 	// TitlerAgent is the agent in Namespace that writes chat titles; empty turns titling off.
 	TitlerAgent string
 	// Titler works title requests (nil: titling off). TitleLeader says whether this replica does (nil: it
@@ -141,6 +144,16 @@ func (s *Server) info(w http.ResponseWriter, _ *http.Request) {
 		out["titler"] = map[string]int{"pollMs": s.TitlerPollMs, "maxOutstanding": s.TitlerMaxOutstanding}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// credentialProviders lists the provider names the egress form offers. It is not part of info, which anyone can
+// read without signing in: the names say which secret systems are in use.
+func (s *Server) credentialProviders(w http.ResponseWriter, _ *http.Request) {
+	names := s.CredentialProviders
+	if names == nil {
+		names = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"names": names})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) { s.Auth.Login(w, r) }

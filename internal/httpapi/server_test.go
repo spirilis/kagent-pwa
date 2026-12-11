@@ -211,6 +211,23 @@ func TestRouteLabelsAreBounded(t *testing.T) {
 	}
 }
 
+func TestCredentialProvidersNeedSignIn(t *testing.T) {
+	for want, names := range map[string][]string{`{"names":[]}`: nil, `{"names":["vault.example.com","b"]}`: {"vault.example.com", "b"}} {
+		h, _ := newServerWith(t, "trusted-proxy", Server{CredentialProviders: names})
+		tok, _ := login(t, h, "alice", pw)
+		rec := do(h, "GET", "/api/v1/credential-providers", tok, nil, "")
+		if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want {
+			t.Errorf("signed in: %d %s, want %s", rec.Code, rec.Body, want)
+		}
+		if rec := do(h, "GET", "/api/v1/credential-providers", "", nil, ""); rec.Code != 401 || strings.Contains(rec.Body.String(), "vault") {
+			t.Errorf("signed out: %d %s", rec.Code, rec.Body)
+		}
+		if rec := do(h, "GET", "/api/v1/info", "", nil, ""); strings.Contains(rec.Body.String(), "vault") {
+			t.Errorf("the public info names the providers: %s", rec.Body)
+		}
+	}
+}
+
 func TestInfoNamesTheTitlerAgent(t *testing.T) {
 	for _, agent := range []string{"", "chat-titler"} {
 		h, _ := newServerWith(t, "trusted-proxy", Server{Namespace: "kagent", TitlerAgent: agent})

@@ -37,6 +37,14 @@ host: kagent-pwa.example.com
 # The Role below is created in this namespace.
 namespace: ""
 
+# Optional: the credential provider names the egress form offers in a dropdown
+# (providers registered with the Substrate egress gateway). Empty: the user
+# types the name. A convenience, not a security control: a request naming
+# another provider is not refused.
+#   credentialProviders:
+#     - github-app.example.com
+credentialProviders: []
+
 controller:
   url: http://kagent-controller.kagent:8083
   identity:

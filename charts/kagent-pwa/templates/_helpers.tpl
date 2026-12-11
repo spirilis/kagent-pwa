@@ -169,6 +169,7 @@ KnownFields, so a key is only emitted when its feature is on: no empty blocks.
 {{- define "kagent-pwa.config" -}}
 {{- $sd := include "kagent-pwa.secretDir" . -}}
 {{- $c := dict "listen" ":8080" "metricsListen" ":9090" "namespace" (include "kagent-pwa.appNamespace" .) -}}
+{{- with .Values.credentialProviders }}{{ $_ := set $c "credentialProviders" . }}{{ end -}}
 {{- $idv := .Values.controller.identity -}}
 {{- $id := dict "mode" $idv.mode -}}
 {{- with $idv.userIdClaim }}{{ $_ := set $id "userIdClaim" . }}{{ end -}}
@@ -225,6 +226,21 @@ which always renders, so a bad combination fails every install/template/lint.
 {{- if or (not $user) (not $id) (not (kindIs "string" $id)) }}
 {{- fail (printf "controller.identity.userIdMap: %q must map to a non-empty user id string" $user) }}
 {{- end }}
+{{- end }}
+{{- $providers := default list .Values.credentialProviders }}
+{{- if not (kindIs "slice" $providers) }}
+{{- fail "credentialProviders must be a list of names" }}
+{{- end }}
+{{- range $providers }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$" (toString .)) }}
+{{- fail (printf "credentialProviders: %q must be a lowercase DNS name" (toString .)) }}
+{{- end }}
+{{- if or (eq (toString .) "k8s.io") (eq (toString .) "kagent.dev") (hasSuffix ".kagent.dev" (toString .)) }}
+{{- fail (printf "credentialProviders: %q is reserved by kagent" (toString .)) }}
+{{- end }}
+{{- end }}
+{{- if ne (len $providers) (len (uniq $providers)) }}
+{{- fail "credentialProviders lists a name twice" }}
 {{- end }}
 {{- if and .Values.titler.enabled .Values.titler.create (not .Values.titler.harness) }}
 {{- fail "titler.harness must name a kagent Harness when titler.create is true" }}

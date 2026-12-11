@@ -132,7 +132,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 	defer stop()
 
 	srv := &httpapi.Server{Version: version, Auth: auth, Proxy: proxy, Asserter: asserter,
-		Namespace: cfg.Namespace, TitlerAgent: cfg.Titler.Agent, Secrets: secrets, Authz: authz, Logger: log}
+		Namespace: cfg.Namespace, CredentialProviders: cfg.CredentialProviders, TitlerAgent: cfg.Titler.Agent, Secrets: secrets, Authz: authz, Logger: log}
 	var background []<-chan struct{} // what must finish before exit (the lease release)
 	if cfg.Titler.Agent != "" {
 		done, err := startTitler(ctx, cfg, asserter, kc, srv, log)

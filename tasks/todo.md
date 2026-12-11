@@ -625,3 +625,13 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 - Verified: `make test vet`, fake typecheck, fake selftest 51/51, `make ui-test` all passed (second run: the first
   stopped at startup with "the fake controller exited" although the fake came up; looks like a race in WAIT_UP's
   first `kill -0 -$fake`). Screenshot read. Not tried on a real cluster.
+
+## Round 20 — credential provider dropdown (2026-12-10), 0.1.20
+- [x] Chart value `credentialProviders` (default empty) → config → `GET /api/v1/credential-providers` (signed in;
+  not in the public `/api/v1/info`). With names, the egress form's provider name is a dropdown; else a text box.
+- [x] User's choice: dropdown only, no server check. A saved name off the list stays as "(not listed)".
+- [x] Bad, reserved and repeated names fail the helm render and the server's start.
+- Verified: `make test vet`, helm lint and template (no list, a blank key, a list, bad names), `make ui-test` all passed, the real
+  binary on the chart's rendered config (200 signed in, 401 signed out, not in info), screenshot read.
+- Found, not changed: README's `kagent-pwa serve --config …` ignores `--config` (flag parsing stops at `serve`); the
+  chart uses KAGENT_PWA_CONFIG, so it is unaffected.

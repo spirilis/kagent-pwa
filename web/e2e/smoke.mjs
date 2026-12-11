@@ -759,6 +759,47 @@ try {
   prov = await providerSpec()
   check(prov.includes('"secretKeyRef":{"name":"git-token","key":"token"}') && !prov.includes('credentialProvider'), 'switching the rule to a Secret drops the provider', () => prov)
 
+  // With a list of provider names from the server, the name is a dropdown; a saved name off the list stays.
+  await p.route('**/api/v1/credential-providers', (route) => route.fulfill({ json: { names: ['vault.example.com', 'corp.example.com'] } }))
+  await p.reload()
+  await p.getByRole('button', { name: 'Credential provider' }).click()
+  const pick = p.getByRole('combobox', { name: 'Provider name' })
+  await pick.waitFor()
+  const options = (sel) => sel.locator('option').allTextContents()
+  const offered = JSON.stringify(await options(pick))
+  check(offered === JSON.stringify(['Choose a provider…', 'vault.example.com', 'corp.example.com']) && await pick.inputValue() === '',
+    'with a provider list, the provider name is a dropdown with nothing chosen', () => offered)
+  await p.getByLabel('Path', { exact: true }).fill('team/token')
+  await p.getByRole('button', { name: 'Save policy' }).click()
+  await p.getByText('Enter the provider name.').waitFor()
+  await pick.selectOption('corp.example.com')
+  await fits(p, 'credential provider dropdown')
+  await shoot(p, 'phone-policy-provider-list', { fullPage: true })
+  await p.getByRole('button', { name: 'Save policy' }).click()
+  await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+  prov = await providerSpec()
+  check(prov.includes('"credentialProvider":{"name":"corp.example.com","path":"team/token"}') && !prov.includes('secretKeyRef'), 'a provider picked from the list is saved', () => prov)
+  await p.reload()
+  await pick.waitFor()
+  check(await pick.inputValue() === 'corp.example.com', 'the picked provider survives a reload')
+  await tab(p, 'Egress')
+  await p.getByRole('link', { name: /github-app/ }).click()
+  await p.getByRole('heading', { name: 'github-app' }).waitFor()
+  await pick.first().waitFor()
+  const off = [await pick.first().inputValue(), await options(pick.first()), await pick.nth(1).inputValue(), await options(pick.nth(1))]
+  check(off[0] === 'github-app.example.com' && off[1].includes('github-app.example.com (not listed)') && off[2] === 'vault.example.com' && off[3].length === 3,
+    'a saved provider off the list is still shown and chosen', () => JSON.stringify(off))
+  await p.getByLabel('Path', { exact: true }).nth(1).fill('changed')
+  await p.getByRole('button', { name: 'Save policy' }).click()
+  await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+  const kept = JSON.stringify((await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/github-app')).json()).spec)
+  check(kept.includes('{"name":"github-app.example.com","path":"my-org/token"}') && kept.includes('{"name":"vault.example.com","path":"changed"}'),
+    'saving another change keeps the provider off the list', () => kept)
+  await p.unroute('**/api/v1/credential-providers')
+  await p.reload()
+  await p.getByRole('textbox', { name: 'Provider name' }).first().waitFor()
+  check(await pick.count() === 0, 'without a list, the provider name is a text box again')
+
   // Typed-in credential: the value goes to <policy>-userui-manual (owned by the policy), the rule points at it,
   // and the value never reaches the controller.
   const VALUE1 = 'typed-S3cret-one', VALUE2 = 'typed-S3cret-two', VALUE3 = 'typed-S3cret-three'

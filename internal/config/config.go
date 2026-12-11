@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -25,9 +26,13 @@ type Config struct {
 	UI            UI         `yaml:"ui"`
 	// Namespace is the one namespace the app works in (agents, tools, egress policies, typed-in secrets).
 	Namespace string `yaml:"namespace"`
-	Kube      Kube   `yaml:"kube"`
-	Titler    Titler `yaml:"titler"`
-	Pod       Pod    `yaml:"pod"`
+	// CredentialProviders are the names the egress form offers for a credential provider rule; empty: the user types
+	// one. Only a convenience: a name off the list is not refused, here or by kagent.
+	CredentialProviders []string `yaml:"credentialProviders"`
+
+	Kube   Kube   `yaml:"kube"`
+	Titler Titler `yaml:"titler"`
+	Pod    Pod    `yaml:"pod"`
 }
 
 // Pod is this replica, from the downward API: the leader names itself in the titler Lease by Name and
@@ -172,7 +177,30 @@ func Load(path string) (*Config, error) {
 	if err := c.Titler.defaults(); err != nil {
 		return nil, err
 	}
+	if err := checkProviders(c.CredentialProviders); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// providerName is the EgressPolicy CRD's pattern for credentialProvider.name.
+var providerName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?(\.[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)*$`)
+
+// checkProviders refuses names kagent would refuse in every policy.
+func checkProviders(names []string) error {
+	seen := map[string]bool{}
+	for _, n := range names {
+		switch {
+		case len(n) > 253 || !providerName.MatchString(n):
+			return fmt.Errorf("credentialProviders: %q must be a lowercase DNS name", n)
+		case n == "k8s.io" || n == "kagent.dev" || strings.HasSuffix(n, ".kagent.dev"):
+			return fmt.Errorf("credentialProviders: %q is reserved by kagent", n)
+		case seen[n]:
+			return fmt.Errorf("credentialProviders: %q is listed twice", n)
+		}
+		seen[n] = true
+	}
+	return nil
 }
 
 // defaults fills unset titler settings and checks the rest.

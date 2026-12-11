@@ -129,6 +129,7 @@ export async function getInfo(): Promise<Info> {
 export const api = {
   whoami: () => call<WhoAmI>('GET', '/api/v1/whoami'),
   egressSecret: (policy: string) => call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`),
+  credentialProviders: () => call<{ names: string[] }>('GET', '/api/v1/credential-providers'),
   /** keys: every key the policy's typed-in rules use (others are removed); values: only new or changed ones. */
   putEgressSecret: (policy: string, keys: string[], values: Record<string, string>) =>
     call<EgressSecretState>('PUT', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`, { keys, values }),
@@ -136,6 +137,10 @@ export const api = {
 
 /** /api/v1/info, once per page load (the gate already fetched it; this is for the screens that need it). */
 export const useInfo = () => useQuery({ queryKey: ['info'], queryFn: getInfo, staleTime: Infinity })
+
+/** The credential provider names to choose from; empty (also while loading, or on an error): the user types one. */
+export const useCredentialProviders = () =>
+  useQuery({ queryKey: ['credentialProviders'], queryFn: api.credentialProviders, staleTime: Infinity }).data?.names ?? []
 
 /** The namespace every screen works in (kagent unless the server says otherwise). */
 export const useAppNamespace = () => useInfo().data?.namespace || 'kagent'

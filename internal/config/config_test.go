@@ -43,6 +43,30 @@ func TestREADMEExampleLoads(t *testing.T) {
 	}
 }
 
+func TestCredentialProviders(t *testing.T) {
+	for raw, want := range map[string]int{ // -1: refused
+		"":                          0,
+		"credentialProviders: []\n": 0,
+		"credentialProviders: [github-app.example.com, vault, notkagent.dev]\n": 3,
+		"credentialProviders: [k8s.io]\n":                                       -1,
+		"credentialProviders: [kagent.dev]\n":                                   -1,
+		"credentialProviders: [caller-token.kagent.dev]\n":                      -1,
+		"credentialProviders: ['vault.example.com:8443']\n":                     -1,
+		"credentialProviders: [Vault.example.com]\n":                            -1,
+		"credentialProviders: ['']\n":                                           -1,
+		"credentialProviders: [vault, vault]\n":                                 -1,
+	} {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if (err != nil) != (want < 0) || (err == nil && len(c.CredentialProviders) != want) {
+			t.Errorf("%q: config %+v, err %v, want %d", raw, c, err, want)
+		}
+	}
+}
+
 // The chart renders userIdMap keys with a colon (github:alice); they must decode as map keys.
 func TestUserIDMapLoads(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")

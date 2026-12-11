@@ -23,7 +23,7 @@ no sidecar.
 ```
 phone ──HTTPS──▶ kagent-pwa ─────────────────────────────▶ kagent-controller :8083
                   /ui/              the embedded React app
-                  /api/v1/…         info, login, whoami, egress-secrets (its own)
+                  /api/v1/…         info, login, whoami, egress-secrets, … (its own)
                   /api/<svc>/<rpc>  gRPC-Web: allowlisted RPCs; the browser's
                                     token is swapped for an asserted identity
                   /authorize, /token, /callback …   OAuth (generic-go-mcp)
@@ -128,6 +128,11 @@ A rule can take its credential from a provider outside Kubernetes (kagent's `cre
 kagent nor kagent-pwa checks that one exists, so a wrong name shows up as failed requests. It needs a kagent
 whose EgressPolicy CRD has the field (upstream #3967); an older one refuses the save.
 
+The name is typed, unless `credentialProviders` (the chart's value of that name) lists the names to choose from;
+then it is a dropdown. A rule that already names another provider keeps it, marked "(not listed)". The list is a
+convenience, not a security control: a request naming another provider is not refused, so the providers themselves
+must authorize. Only signed-in users can read it.
+
 ## Chat titles
 
 kagent stores one display name per chat (`Session.name`, in its database) and never fills it in, so every chat
@@ -181,6 +186,7 @@ app's namespace with `titler.agent` (or `KAGENT_PWA_TITLER_AGENT`); empty turns 
 listen: ":8080"
 metricsListen: ":9090"
 namespace: kagent                # the one namespace the app works in
+credentialProviders: []          # optional: provider names the egress form offers (see Credential providers)
 titler:
   agent: kagent-pwa-titler       # optional: the agent that titles chats (see Chat titles)
   maxConcurrent: 10              # titler turns at once, all users
