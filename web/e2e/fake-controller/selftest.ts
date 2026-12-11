@@ -209,12 +209,14 @@ async function main(): Promise<void> {
   const reread = (await client(AgentService).getAgent({ ref: agentRef }, alice)).agent!.resource!.value!;
   const conditions = (reread.status as { conditions: { type: string; status: string }[] }).conditions;
   check(JSON.stringify((reread.spec as JsonObject).egressPolicyRefs) === '[{"name":"github-api"}]' && conditions.some((c) => c.type === "EgressPoliciesApplied" && c.status === "True"), "UpdateAgent persists egressPolicyRefs + EgressPoliciesApplied");
+  await expectCode(client(AgentService).updateAgent({ ref: agentRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "Agent", value: { ...agentValue, spec: { ...spec, harnessRef: { name: "other" } } } } }, alice), Code.InvalidArgument, "UpdateAgent refuses a new harness (immutable)");
   const templateRef = { namespace: "kagent", name: "support-triage" };
   const template = (await client(AgentTemplateService).getAgentTemplate({ ref: templateRef }, alice)).agentTemplate!.resource!.value!;
   const tools = [{ mcp: { server: { kind: "RemoteMCPServer", name: "grafana-mcp" }, tools: ["grafana_query"], requireApproval: true } }];
   await client(AgentTemplateService).updateAgentTemplate({ ref: templateRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "AgentTemplate", value: { ...template, spec: { ...(template.spec as JsonObject), tools } } } }, alice);
   const template2 = (await client(AgentTemplateService).getAgentTemplate({ ref: templateRef }, alice)).agentTemplate!.resource!.value!;
   check(JSON.stringify((template2.spec as JsonObject).tools) === JSON.stringify(tools), "UpdateAgentTemplate persists tools[] with requireApproval");
+  await expectCode(client(AgentTemplateService).updateAgentTemplate({ ref: templateRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "AgentTemplate", value: { ...template, spec: { ...(template.spec as JsonObject), systemPrompt: "x" } } } }, alice), Code.InvalidArgument, "UpdateAgentTemplate refuses systemPrompt beside systemPromptFrom");
   await client(ToolService).createToolServer({ type: "RemoteMCPServer", ref: { namespace: "kagent", name: "docs-mcp" }, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "RemoteMCPServer", value: { metadata: { name: "docs-mcp" }, spec: { url: "https://docs.example.com/mcp", description: "Docs" } } } }, alice);
   const docs = (await client(ToolService).listToolServers({}, alice)).toolServers.find((t) => t.ref === "kagent/docs-mcp");
   check(docs?.discoveredTools.length === 2, "CreateToolServer then ListToolServers shows 2 discovered tools");

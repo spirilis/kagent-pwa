@@ -1,51 +1,110 @@
-// A new agent: its name, then what it is (an agent template, or the same fields set up here), what runs it, and
-// which egress policies it uses, one of which can be made along with it.
+// A new agent, or an existing one edited: its name, then what it is (an agent template, or the same fields set up
+// here), what runs it, and which egress policies it uses, one of which can be made along with a new agent. Editing
+// keeps the name and harness (kagent can't change them) and lays the form over the agent kagent holds, so what the
+// form doesn't show is kept.
 import { useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText, useAppNamespace, useInfo } from '../../api'
 import { TopBar, useShell } from '../../components/Layout'
 import { useWrite } from '../../hooks'
-import type { AgentSpec } from '../../kagentApi'
+import type { AgentCR, AgentSpec, AgentTemplateSpec } from '../../kagentApi'
 import { DestinationsEditor } from '../egress/PolicyForm'
 import { draftIssues, emptyDestination, usePolicies, type PolicyDraft } from '../egress/egress'
 import { Problem } from '../tools/ServerNewPage'
-import { useTemplates } from '../tools/tools'
+import { updateAgentWith, useAgent, useTemplates } from '../tools/tools'
 import { TemplateFields } from './TemplateFields'
-import { MAX, createAgent, emptyTemplate, firstModel, nameProblem, templateProblems, templateSpec, useHarnesses, useModelConfigs } from './create'
+import {
+  MAX, changedMeanwhile, createAgent, draftFromSpec, emptyTemplate, firstModel, nameProblem, overlayAgentSpec,
+  templateProblems, templateSpec, useHarnesses, useModelConfigs, type TemplateDraft,
+} from './create'
 
 /** The Template dropdown's "None" (no template can have this name). */
 const INLINE = ':inline'
 
 export function AgentNewPage() {
+  return <AgentForm />
+}
+
+export function AgentEditPage() {
+  const { ns = '', agent = '' } = useParams()
+  const a = useAgent(ns, agent)
+  if (!a.data) return <Loading back={`/chats/${ns}/${agent}`} title={`Edit ${agent}`} error={a.error} />
+  return <AgentForm existing={a.data} />
+}
+
+/** An edit page waiting for the object it edits. */
+export function Loading({ back, title, error }: { back: string; title: string; error: unknown }) {
+  return (
+    <>
+      <TopBar back={back} backLabel="Back" />
+      <section className="hero"><h1 className="title">{title}</h1></section>
+      <section className="section">{error ? <p className="error">{errorText(error)}</p> : <p className="hint">Loading…</p>}</section>
+    </>
+  )
+}
+
+/** Back where the user came from, or to `fallback` when the page was opened directly. */
+export function useGoBack(fallback: string) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  return () => (location.key !== 'default' ? navigate(-1) : navigate(fallback, { replace: true }))
+}
+
+function AgentForm({ existing }: { existing?: AgentCR }) {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const { toast } = useShell()
-  const ns = useAppNamespace()
+  const appNs = useAppNamespace()
+  const ns = existing?.metadata.namespace ?? appNs
   const allTemplates = useTemplates()
-  const templates = allTemplates.data?.filter((t) => t.metadata.namespace === ns).map((t) => t.metadata.name)
+  const nsTemplates = allTemplates.data?.filter((t) => t.metadata.namespace === ns)
+  const templates = nsTemplates?.map((t) => t.metadata.name)
   const harnesses = useHarnesses()
   const models = useModelConfigs()
   const policies = (usePolicies().data ?? []).filter((p) => p.metadata.namespace === ns).map((p) => p.metadata.name)
   const manualEnabled = !!useInfo().data?.manualSecrets
 
-  const [name, setName] = useState('')
-  const [picked, setPicked] = useState(params.get('template') ?? '')
-  const [own, setOwn] = useState(emptyTemplate)
+  // Editing: the agent as loaded. Its inline spec (or, once None is chosen, a copy of its template's) is the base
+  // the form's own fields are laid over.
+  const [loaded] = useState(() => existing && {
+    generation: existing.metadata.generation,
+    inline: existing.spec.template.inline,
+    draft: existing.spec.template.inline ? draftFromSpec(existing.spec.template.inline) : undefined,
+  })
+  const [base, setBase] = useState<{ spec: AgentTemplateSpec; draft: TemplateDraft } | undefined>(
+    () => loaded?.inline && loaded.draft ? { spec: loaded.inline, draft: loaded.draft } : undefined)
+
+  const [name, setName] = useState(existing?.metadata.name ?? '')
+  const [picked, setPicked] = useState(existing ? existing.spec.template.ref?.name ?? INLINE : params.get('template') ?? '')
+  const [own, setOwn] = useState<TemplateDraft>(() => loaded?.draft ?? emptyTemplate())
   const [pickedHarness, setHarness] = useState('')
-  const [uses, setUses] = useState<string[]>([])
+  const [uses, setUses] = useState<string[]>(() => (existing?.spec.egressPolicyRefs ?? []).map((r) => r.name))
   const [withNew, setWithNew] = useState(false)
   const [policy, setPolicy] = useState<PolicyDraft>(() => ({ name: '', namespace: ns, destinations: [emptyDestination()] }))
   const [tried, setTried] = useState(false)
 
-  // Not (yet) in the list: shown as nothing chosen.
-  const template = picked === INLINE || templates?.includes(picked) ? picked : templates?.length === 0 ? INLINE : ''
+  // Not (yet) in the list: shown as nothing chosen. An agent being edited keeps its template while the list loads.
+  const template = picked === INLINE || templates?.includes(picked) || (existing && !templates) ? picked : templates?.length === 0 ? INLINE : ''
   const inline = template === INLINE
-  const harness = pickedHarness || (harnesses.data?.length === 1 ? harnesses.data[0] : '')
+  const harness = existing ? existing.spec.harnessRef?.name ?? '' : pickedHarness || (harnesses.data?.length === 1 ? harnesses.data[0] : '')
   const model = own.model || firstModel(models.data)
   const newPolicy = { ...policy, namespace: ns }
 
+  const choose = (value: string) => {
+    // Editing an agent that used a template: None starts from a copy of that template, to change from there.
+    if (existing && value === INLINE && !base) {
+      const from = nsTemplates?.find((t) => t.metadata.name === (template === INLINE ? '' : template))?.spec
+      if (from) {
+        const draft = draftFromSpec(from)
+        setBase({ spec: from, draft })
+        setOwn(draft)
+      } else setBase({ spec: {}, draft: own })
+    }
+    setPicked(value)
+  }
+
   const problems: Record<string, string> = inline ? templateProblems(own, model) : {}
-  const badName = nameProblem(name)
+  const badName = existing ? undefined : nameProblem(name)
   if (badName) problems.name = badName
   if (!template) problems.template = 'Choose a template, or None.'
   if (!harness) problems.harness = 'Choose a harness.'
@@ -62,15 +121,37 @@ export function AgentNewPage() {
     }
     return createAgent(name.trim(), spec, withNew ? newPolicy : undefined)
   })
+  const save = useWrite(() => updateAgentWith(ns, name, (cur) => {
+    if (cur.metadata.generation !== loaded?.generation) throw changedMeanwhile('agent')
+    const choice = inline
+      ? { inline: { base: base?.spec ?? {}, loaded: base?.draft ?? emptyTemplate(), draft: own, model } }
+      : { ref: template }
+    return { ...cur, spec: overlayAgentSpec(cur.spec, choice, uses) }
+  }))
+  const back = `/chats/${ns}/${name}`
+  const goBack = useGoBack(back)
+  const busy = create.isPending || save.isPending
 
   return (
     <>
-      <TopBar back="/chats" backLabel="Chats" />
-      <section className="hero"><h1 className="title">New agent</h1><p className="lede">in {ns}</p></section>
+      <TopBar back={existing ? back : '/chats'} backLabel={existing ? name : 'Chats'} />
+      <section className="hero">
+        <h1 className="title">{existing ? `Edit ${name}` : 'New agent'}</h1>
+        <p className="lede">{existing ? `Agent in ${ns}` : `in ${ns}`}</p>
+      </section>
       <form className="section stack" noValidate onSubmit={(e) => {
         e.preventDefault()
         setTried(true)
         if (count) return toast(`Fix ${count} problem${count === 1 ? '' : 's'} first`)
+        if (existing) {
+          return save.mutate(undefined, {
+            onSuccess: () => {
+              toast('Agent saved')
+              goBack()
+            },
+            onError: (err) => toast(errorText(err)),
+          })
+        }
         create.mutate(undefined, {
           onSuccess: (r) => {
             toast(r.egressPolicy ? `Agent created, with egress policy ${r.egressPolicy}` : 'Agent created')
@@ -79,41 +160,54 @@ export function AgentNewPage() {
           onError: (err) => toast(errorText(err)),
         })
       }}>
-        <div className="field">
-          <label htmlFor="agent-name">Name</label>
-          <input id="agent-name" className="input mono" autoCapitalize="none" spellCheck={false} maxLength={63} placeholder="researcher"
-            value={name} onChange={(e) => setName(e.target.value.toLowerCase())} />
-          <Problem text={shown.name} />
-        </div>
+        {!existing && (
+          <div className="field">
+            <label htmlFor="agent-name">Name</label>
+            <input id="agent-name" className="input mono" autoCapitalize="none" spellCheck={false} maxLength={63} placeholder="researcher"
+              value={name} onChange={(e) => setName(e.target.value.toLowerCase())} />
+            <Problem text={shown.name} />
+          </div>
+        )}
         <div className="field">
           <label htmlFor="agent-template">Template</label>
-          <select id="agent-template" className="input" value={template} onChange={(e) => setPicked(e.target.value)}>
+          <select id="agent-template" className="input" value={template} onChange={(e) => choose(e.target.value)}>
             <option value="" disabled>{templates ? 'Choose a template…' : 'Loading…'}</option>
+            {existing && !templates && template && template !== INLINE && <option value={template}>{template}</option>}
             {templates?.map((t) => <option key={t} value={t}>{t}</option>)}
             <option value={INLINE}>None: set it up here</option>
           </select>
+          {existing && inline && !loaded?.inline && <p className="hint">Starts as a copy of the template it used; the template itself is not changed.</p>}
           {allTemplates.error && <p className="error">{errorText(allTemplates.error)}</p>}
           <Problem text={shown.template} />
         </div>
         {inline && <TemplateFields namespace={ns} draft={own} setDraft={setOwn} problems={shown} />}
         <div className="field">
           <label htmlFor="agent-harness">Harness</label>
-          <select id="agent-harness" className="input" value={harness} onChange={(e) => setHarness(e.target.value)}>
-            {!harness && <option value="">{harnesses.isPending ? 'Loading…' : harnesses.data?.length ? 'Choose a harness…' : 'No harnesses'}</option>}
-            {harnesses.data?.map((h) => <option key={h} value={h}>{h}</option>)}
-          </select>
-          <p className="hint">What runs the agent. It can't be changed later.</p>
-          {harnesses.error && <p className="error">{errorText(harnesses.error)}</p>}
+          {existing ? (
+            <>
+              <input id="agent-harness" className="input mono" value={harness} readOnly />
+              <p className="hint">What runs the agent. kagent can't change it.</p>
+            </>
+          ) : (
+            <>
+              <select id="agent-harness" className="input" value={harness} onChange={(e) => setHarness(e.target.value)}>
+                {!harness && <option value="">{harnesses.isPending ? 'Loading…' : harnesses.data?.length ? 'Choose a harness…' : 'No harnesses'}</option>}
+                {harnesses.data?.map((h) => <option key={h} value={h}>{h}</option>)}
+              </select>
+              <p className="hint">What runs the agent. It can't be changed later.</p>
+              {harnesses.error && <p className="error">{errorText(harnesses.error)}</p>}
+            </>
+          )}
           <Problem text={shown.harness} />
         </div>
         <div className="field">
           <span className="label" id="agent-egress">Egress policies</span>
           <div className="chips" role="group" aria-labelledby="agent-egress">
-            {policies.map((n) => {
+            {[...policies, ...uses.filter((n) => !policies.includes(n))].map((n) => {
               const on = uses.includes(n)
               return <button key={n} type="button" className="chip te-chip chip-wrap" aria-pressed={on} onClick={() => setUses(on ? uses.filter((x) => x !== n) : [...uses, n])}>{n}</button>
             })}
-            <button type="button" className="chip te-chip" aria-pressed={withNew} onClick={() => setWithNew(!withNew)}>+ New policy</button>
+            {!existing && <button type="button" className="chip te-chip" aria-pressed={withNew} onClick={() => setWithNew(!withNew)}>+ New policy</button>}
           </div>
           <Problem text={shown.egress} />
         </div>
@@ -129,7 +223,7 @@ export function AgentNewPage() {
             {tried && issues?.policy.map((t) => <Problem key={t} text={t} />)}
           </div>
         )}
-        <button type="submit" className="btn btn-ink btn-block" disabled={create.isPending}>Create agent</button>
+        <button type="submit" className="btn btn-ink btn-block" disabled={busy}>{existing ? 'Save changes' : 'Create agent'}</button>
       </form>
     </>
   )

@@ -173,6 +173,7 @@ a.row:active, .row a.row-body:active { background: var(--row-press-bg); }
 }
 .row-menu-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 16px; font-weight: 600; text-align: left; }
 .row-menu-item:hover { background: var(--nav-hover-bg); }
+a.row-menu-item, a.icon-btn { text-decoration: none; }
 .row-menu-danger { color: var(--danger-text); }
 
 /* A question with a button per answer (components/ChoiceDialog.tsx). */

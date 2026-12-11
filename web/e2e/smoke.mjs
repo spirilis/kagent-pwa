@@ -1017,6 +1017,88 @@ try {
   check(JSON.stringify(created.at(-1).spec.template) === '{"inline":{"modelConfig":{"name":"another-model-config"},"systemPrompt":"You stand alone."}}',
     'what was set up in the form is its inline template', () => JSON.stringify(created.at(-1).spec))
 
+  // Editing. An agent from its ⋮: no name to change, the harness shown but fixed, the rest kept.
+  const stored = async (kind, n) => (await kubeGet(`/fake/${kind}/kagent/${n}`))
+  await tab(p, 'Chats')
+  await agentList.getByRole('button', { name: 'Actions for github-api', exact: true }).click()
+  await agentList.getByRole('link', { name: 'Edit github-api', exact: true }).click()
+  await p.getByRole('heading', { name: 'Edit github-api' }).waitFor()
+  await p.waitForFunction(() => document.querySelector('#agent-template')?.value === 'smoke-template', null, { timeout: 5000 })
+  check(await p.getByLabel('Name', { exact: true }).count() === 0 && await p.getByLabel('Harness').inputValue() === 'k8s-agent'
+    && await p.getByLabel('Harness').getAttribute('readonly') !== null && await p.getByRole('button', { name: '+ New policy' }).count() === 0,
+    'the edit form has no name field, shows the harness read-only, and offers no new policy')
+  check(await p.getByRole('button', { name: 'internal-tools' }).getAttribute('aria-pressed') === 'true', 'the edit form starts with the agent’s egress policies chosen')
+  await p.getByRole('button', { name: 'internal-tools' }).click()
+  await fits(p, 'edit agent')
+  await shoot(p, 'phone-agent-edit', { fullPage: true })
+  await p.getByRole('button', { name: 'Save changes' }).click()
+  await toast(p, 'Agent saved')
+  await p.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+  {
+    const a = await stored('agents', 'github-api')
+    const sorted = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).sort()))
+    check(sorted(a.spec) === sorted({ template: { ref: { name: 'smoke-template' } }, harnessRef: { name: 'k8s-agent' }, egressPolicyRefs: [{ name: 'github-api-1' }] }),
+      'saving the agent drops the policy and keeps its template and harness, and goes back', () => JSON.stringify(a.spec))
+  }
+  // From its template to fields of its own: they start as a copy of the template, which is left alone.
+  await p.goto(BASE + '/ui/chats/kagent/github-api/edit')
+  await p.getByRole('heading', { name: 'Edit github-api' }).waitFor()
+  await p.getByLabel('Template').locator('option[value="smoke-template"]').waitFor({ state: 'attached' })
+  await p.getByLabel('Template').selectOption({ label: 'None: set it up here' })
+  await p.getByText('Starts as a copy of the template it used').waitFor()
+  check(await p.getByLabel('System prompt').inputValue() === 'You test things.' && await p.getByRole('group', { name: 'Skill release-notes' }).count() === 1,
+    'None starts from a copy of the template: prompt and skills')
+  await p.getByLabel('System prompt').fill('You test things, alone.')
+  await p.getByRole('button', { name: 'Save changes' }).click()
+  await toast(p, 'Agent saved')
+  await p.getByRole('heading', { name: 'github-api', exact: true }).waitFor()
+  {
+    const [a, t] = [await stored('agents', 'github-api'), await stored('agenttemplates', 'smoke-template')]
+    const own = a.spec.template.inline ?? {}
+    check(!a.spec.template.ref && own.systemPrompt === 'You test things, alone.' && own.skills?.[0]?.name === 'release-notes' && own.plugins?.[0]?.skills?.join() === 'pdf,spreadsheets'
+      && own.tools?.length === 1 && t.spec.systemPrompt === 'You test things.',
+      'the agent now has its own copy, edited; the template is unchanged', () => JSON.stringify([a.spec, t.spec]))
+  }
+  // And back to the template: its own fields go.
+  await p.goto(BASE + '/ui/chats/kagent/github-api/edit')
+  await p.getByRole('heading', { name: 'Edit github-api' }).waitFor()
+  await p.getByLabel('Template').locator('option[value="smoke-template"]').waitFor({ state: 'attached' })
+  check(await p.getByLabel('Template').inputValue() === ':inline' && await p.getByLabel('System prompt').inputValue() === 'You test things, alone.', 'the agent reopens with its own fields')
+  await p.getByLabel('Template').selectOption('smoke-template')
+  await p.getByRole('button', { name: 'Save changes' }).click()
+  await toast(p, 'Agent saved')
+  await p.getByRole('heading', { name: 'github-api', exact: true }).waitFor()
+  check(JSON.stringify((await stored('agents', 'github-api')).spec.template) === '{"ref":{"name":"smoke-template"}}', 'choosing a template again replaces the agent’s own fields')
+  // A template from Tools: its ConfigMap prompt and output schema (not in the form) survive a save.
+  await tab(p, 'Tools')
+  const tplRows = p.getByRole('list', { name: 'Agent templates' })
+  await tplRows.getByRole('button', { name: 'Actions for support-triage' }).click()
+  await tplRows.getByRole('link', { name: 'Edit support-triage' }).click()
+  await p.getByRole('heading', { name: 'Edit support-triage' }).waitFor()
+  await p.getByText('From the ConfigMap').waitFor()
+  check(await p.getByLabel('System prompt').count() === 0 && await p.getByLabel('Description').inputValue() === 'Triages inbound support conversations.',
+    'a ConfigMap prompt is shown as such, not as an empty box')
+  await p.getByLabel('Description').fill('Triages support, edited.')
+  await fits(p, 'edit template')
+  await shoot(p, 'phone-template-edit', { fullPage: true })
+  await p.getByRole('button', { name: 'Save changes' }).click()
+  await toast(p, 'Template saved')
+  await p.getByRole('heading', { name: 'Tools', exact: true }).waitFor()
+  {
+    const t = await stored('agenttemplates', 'support-triage')
+    check(t.spec.description === 'Triages support, edited.' && t.spec.systemPromptFrom?.name === 'support-prompts' && t.spec.outputSchema?.required?.[0] === 'queue',
+      'the template saves its description and keeps its ConfigMap prompt and output schema', () => JSON.stringify(t.spec))
+  }
+  // Changed elsewhere while the form was open: the save is refused and the form stays filled.
+  await p.goto(BASE + '/ui/tools/templates/kagent/support-triage/edit')
+  await p.getByRole('heading', { name: 'Edit support-triage' }).waitFor()
+  await p.getByLabel('Description').fill('A stale edit')
+  await fetch(FAKE + '/fake/agenttemplates/kagent/support-triage', { method: 'POST' })
+  await p.getByRole('button', { name: 'Save changes' }).click()
+  await toast(p, 'This template changed since you opened it')
+  check((await stored('agenttemplates', 'support-triage')).spec.description === 'Triages support, edited.' && await p.getByLabel('Description').inputValue() === 'A stale edit',
+    'a save over a change made meanwhile is refused, and the form keeps what was typed')
+
   // Deleting: an agent from Chats, a template from Tools, each asking first.
   const confirmed = async (act) => {
     let asked = ''
@@ -1150,6 +1232,10 @@ try {
       await l.getByLabel('Template').selectOption({ label: 'None: set it up here' })
       await fits(l, `${w}px new agent`)
       await l.screenshot({ path: `${SHOTS}/laptop-${w}-agent-new.png`, fullPage: true })
+      await l.goto(BASE + '/ui/tools/templates/kagent/k8s-agent/edit')
+      await l.getByRole('heading', { name: 'Edit k8s-agent' }).waitFor()
+      await fits(l, `${w}px edit template`)
+      await l.screenshot({ path: `${SHOTS}/laptop-${w}-template-edit.png`, fullPage: true })
     } else await l.screenshot({ path: `${SHOTS}/laptop-${w}.png` })
     await ctx.close()
   }

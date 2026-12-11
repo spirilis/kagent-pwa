@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 import { errorText, useAppNamespace } from '../../api'
 import { Chevron, Plus } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
-import { DeleteItem, RowMenu } from '../../components/RowMenu'
+import { DeleteItem, EditItem, RowMenu } from '../../components/RowMenu'
 import { useWrite } from '../../hooks'
 import type { AgentTemplateCR, ToolBinding } from '../../kagentApi'
 import { deleteTemplate } from '../agents/create'
@@ -75,7 +75,10 @@ export function ToolsPage() {
                       </span>
                     </div>
                   </Link>
-                  <RowMenu label={t.metadata.name}><DeleteTemplateItem template={t} /></RowMenu>
+                  <RowMenu label={t.metadata.name}>
+                    <EditItem label={t.metadata.name} to={`/tools/templates/${ns}/${t.metadata.name}/edit`} />
+                    <DeleteTemplateItem template={t} />
+                  </RowMenu>
                 </li>
               )
             })}

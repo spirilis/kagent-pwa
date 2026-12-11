@@ -54,6 +54,8 @@ export interface SkillDraft {
   id: number
   name: string
   source: SourceDraft
+  /** A row loaded from kagent: what it was, and its fields then. Saved as it was while they are unchanged. */
+  loaded?: { entry: { name: string; source: ArtifactSource }; key: string }
 }
 
 export interface PluginDraft {
@@ -61,6 +63,7 @@ export interface PluginDraft {
   source: SourceDraft
   /** The skills to turn on, comma or space separated. */
   skills: string
+  loaded?: { entry: { source: ArtifactSource; skills?: string[] }; key: string }
 }
 
 export interface TemplateDraft {
@@ -68,6 +71,8 @@ export interface TemplateDraft {
   /** Empty until the user picks one: the form then shows firstModel(). */
   model: string
   systemPrompt: string
+  /** The prompt is in a ConfigMap (kagent allows that or systemPrompt, not both); kept until the user writes one here. */
+  promptFrom?: { name: string; key: string }
   tools: ToolBinding[]
   skills: SkillDraft[]
   plugins: PluginDraft[]
@@ -121,7 +126,9 @@ export function templateProblems(d: TemplateDraft, model: string): Record<string
   const repeated = (n: string) => seen.has(n) || !seen.add(n)
   for (const s of d.skills) {
     const n = s.name.trim()
-    const why = !n ? 'Enter the skill’s name.'
+    // A row kagent already holds, unchanged, is not checked again (only for repeats).
+    const why = unchangedSkill(s) ? (repeated(n) ? `${n} is listed twice.` : undefined)
+      : !n ? 'Enter the skill’s name.'
       : badSkillName(n) ? 'The skill’s name can’t have spaces or slashes.'
       : repeated(n) ? `${n} is listed twice.`
       : sourceProblem(s.source)
@@ -131,7 +138,7 @@ export function templateProblems(d: TemplateDraft, model: string): Record<string
     const names = words(g.skills)
     const bad = names.find(badSkillName)
     const twice = names.filter(repeated)[0]
-    const why = sourceProblem(g.source)
+    const why = unchangedPlugin(g) ? (twice ? `${twice} is listed twice.` : undefined) : sourceProblem(g.source)
       ?? (!names.length ? 'Name at least one of its skills: a plugin turns none on by itself.'
         : names.length > MAX.pluginSkills ? `Use at most ${MAX.pluginSkills} skills of one plugin.`
         : bad ? `${bad} is not a skill’s name.`
@@ -164,6 +171,99 @@ export function templateSpec(d: TemplateDraft, model: string): AgentTemplateSpec
     ...(d.plugins.length ? { plugins: d.plugins.map((g) => ({ source: source(g.source), skills: words(g.skills) })) } : {}),
   }
 }
+
+// ---------- editing: what kagent holds, as a draft, and the draft laid back over it ----------
+
+function sourceDraft(a: ArtifactSource): SourceDraft {
+  const s = emptySource()
+  s.path = a.path ?? ''
+  if (a.git) Object.assign(s, { kind: 'git', url: a.git.url ?? '', commit: a.git.commit ?? '' })
+  else if (a.oci) Object.assign(s, { kind: 'oci', image: a.oci })
+  else if (a.bucket?.s3) {
+    const b = a.bucket.s3
+    Object.assign(s, { kind: 's3', endpoint: b.endpoint ?? '', bucket: b.bucket ?? '', key: b.key ?? '', versionId: b.versionId ?? '', region: b.region ?? '' })
+  }
+  return s
+}
+
+const skillKey = (s: SkillDraft) => JSON.stringify([s.name, s.source])
+const pluginKey = (p: PluginDraft) => JSON.stringify([p.skills, p.source])
+const unchangedSkill = (s: SkillDraft) => !!s.loaded && s.loaded.key === skillKey(s)
+const unchangedPlugin = (p: PluginDraft) => !!p.loaded && p.loaded.key === pluginKey(p)
+
+/** A template spec (an AgentTemplate's, or an agent's inline one) as the form's draft. */
+export function draftFromSpec(spec: AgentTemplateSpec): TemplateDraft {
+  const skills = (spec.skills ?? []).map((entry): SkillDraft => {
+    const row: SkillDraft = { id: nextId++, name: entry.name ?? '', source: sourceDraft(entry.source ?? {}) }
+    return { ...row, loaded: { entry, key: skillKey(row) } }
+  })
+  const plugins = (spec.plugins ?? []).map((entry): PluginDraft => {
+    const row: PluginDraft = { id: nextId++, source: sourceDraft(entry.source ?? {}), skills: (entry.skills ?? []).join(', ') }
+    return { ...row, loaded: { entry, key: pluginKey(row) } }
+  })
+  return {
+    description: spec.description ?? '',
+    model: spec.modelConfig?.name ?? '',
+    systemPrompt: spec.systemPrompt ?? '',
+    ...(spec.systemPromptFrom ? { promptFrom: spec.systemPromptFrom } : {}),
+    tools: spec.tools ?? [],
+    skills,
+    plugins,
+  }
+}
+
+/**
+ * The form's fields laid over the spec kagent holds (`old`), which kagent's Update otherwise replaces whole. What
+ * the form does not show (output schema, prompt template, unknown fields, the model's namespace) is kept, and so
+ * is any field, row or text the user left as it was loaded, byte for byte. A field emptied in the form is removed.
+ */
+export function overlayTemplateSpec(old: AgentTemplateSpec, loaded: TemplateDraft, d: TemplateDraft, model: string): AgentTemplateSpec {
+  const next: AgentTemplateSpec = { ...old }
+  const put = <K extends keyof AgentTemplateSpec>(k: K, v: AgentTemplateSpec[K] | undefined) => {
+    if (v === undefined) delete next[k]
+    else next[k] = v
+  }
+  if (model) put('modelConfig', old.modelConfig?.name === model ? old.modelConfig : { name: model })
+  if (d.description !== loaded.description) put('description', d.description.trim() || undefined)
+  if (d.promptFrom) {
+    put('systemPromptFrom', d.promptFrom)
+    put('systemPrompt', undefined)
+  } else {
+    put('systemPromptFrom', undefined)
+    if (d.systemPrompt !== loaded.systemPrompt || loaded.promptFrom) put('systemPrompt', d.systemPrompt.trim() || undefined)
+  }
+  if (d.tools !== loaded.tools) put('tools', d.tools.length ? d.tools : undefined)
+  const skills = d.skills.map((s) => (unchangedSkill(s) ? s.loaded!.entry : { name: s.name.trim(), source: source(s.source) }))
+  const plugins = d.plugins.map((g) => (unchangedPlugin(g) ? g.loaded!.entry : { source: source(g.source), skills: words(g.skills) }))
+  const same = (a: unknown[], b: unknown[] | undefined) => a.length === (b ?? []).length && a.every((x, i) => x === b![i])
+  if (!same(skills, old.skills)) put('skills', skills.length ? skills : undefined)
+  if (!same(plugins, old.plugins)) put('plugins', plugins.length ? plugins : undefined)
+  return next
+}
+
+/** What the agent form chose: a template by name, or its own fields laid over `base` (its inline spec, or a copy of the template it used). */
+export type AgentTemplateChoice = { ref: string } | { inline: { base: AgentTemplateSpec; loaded: TemplateDraft; draft: TemplateDraft; model: string } }
+
+/** The agent form laid over the agent's spec: harness, workspace and unknown fields are kept. */
+export function overlayAgentSpec(old: AgentSpec, choice: AgentTemplateChoice, uses: string[]): AgentSpec {
+  const next: AgentSpec = { ...old }
+  if ('ref' in choice) {
+    if (old.template.ref?.name !== choice.ref || old.template.inline) next.template = { ref: { name: choice.ref } }
+  } else {
+    const c = choice.inline
+    next.template = { inline: overlayTemplateSpec(old.template.inline ?? c.base, c.loaded, c.draft, c.model) }
+  }
+  const had = (old.egressPolicyRefs ?? []).map((r) => r.name)
+  if (had.length !== uses.length || had.some((n, i) => n !== uses[i])) {
+    if (uses.length) next.egressPolicyRefs = uses.map((name) => ({ name }))
+    else delete next.egressPolicyRefs
+  }
+  return next
+}
+
+/** Thrown by a save when the object changed after the form loaded it. */
+export const changedMeanwhile = (what: string) =>
+  new Error(`This ${what} changed since you opened it. Reload to see the changes.`)
 
 export const nameProblem = (name: string) => labelProblem(name.trim(), 'name')
 

@@ -29,14 +29,23 @@ export function TemplateFields({ namespace, draft, setDraft, problems }: {
         <label htmlFor="tpl-desc">Description</label>
         <input id="tpl-desc" className="input" placeholder="What it does, in a line" value={draft.description} onChange={(e) => set({ description: e.target.value })} />
       </div>
-      <div className="field">
-        <label htmlFor="tpl-prompt">System prompt</label>
-        <textarea id="tpl-prompt" className="input textarea" rows={7} placeholder="You are…" value={draft.systemPrompt} onChange={(e) => set({ systemPrompt: e.target.value })} />
-      </div>
+      {draft.promptFrom ? (
+        <div className="field">
+          <span className="label">System prompt</span>
+          <p className="hint">From the ConfigMap <span className="mono">{draft.promptFrom.name}</span>, key <span className="mono">{draft.promptFrom.key}</span>.</p>
+          <button type="button" className="btn" onClick={() => set({ promptFrom: undefined })}>Write it here instead</button>
+        </div>
+      ) : (
+        <div className="field">
+          <label htmlFor="tpl-prompt">System prompt</label>
+          <textarea id="tpl-prompt" className="input textarea" rows={7} placeholder="You are…" value={draft.systemPrompt} onChange={(e) => set({ systemPrompt: e.target.value })} />
+        </div>
+      )}
       <div className="field">
         <label htmlFor="tpl-model">Model</label>
         <select id="tpl-model" className="input" value={draft.model || firstModel(models.data)} onChange={(e) => set({ model: e.target.value })}>
-          {!models.data?.length && <option value="">{models.isPending ? 'Loading…' : 'No model configs'}</option>}
+          {!models.data?.length && !draft.model && <option value="">{models.isPending ? 'Loading…' : 'No model configs'}</option>}
+          {draft.model && !models.data?.includes(draft.model) && <option value={draft.model}>{draft.model}{models.data ? ' (not listed)' : ''}</option>}
           {models.data?.map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
         {models.error && <p className="error">{errorText(models.error)}</p>}

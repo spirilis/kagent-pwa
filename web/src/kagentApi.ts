@@ -11,6 +11,8 @@ export interface Meta {
   name: string
   namespace?: string
   resourceVersion?: string
+  /** Bumped by every change to the spec (not by status writes). */
+  generation?: number
   creationTimestamp?: string
   [k: string]: unknown
 }

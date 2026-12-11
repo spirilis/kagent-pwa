@@ -254,6 +254,8 @@ function seedResources(): void {
       modelConfig: { name: MODEL_CONFIG },
       description: "Triages inbound support conversations.",
       systemPromptFrom: { name: "support-prompts", key: "triage" },
+      // Not shown by the edit form: must survive a save.
+      outputSchema: { type: "object", properties: { queue: { type: "string" } }, required: ["queue"] },
     }),
     template("shared-brain", { "kagent.dev/runtime": "k8s-agent", "kagent.dev/tier": "shared" }, {
       modelConfig: { name: MODEL_CONFIG },

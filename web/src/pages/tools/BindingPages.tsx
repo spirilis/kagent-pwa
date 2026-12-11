@@ -19,7 +19,7 @@ export function TemplateToolsPage() {
     <BindingsPage
       sib={sib} to={(to) => `/tools/templates/${ns}/${to}`} what="Template"
       title={name}
-      lede={<>Agent template · {ns}</>}
+      lede={<>Agent template · {ns} · <Link className="ul" to={`/tools/templates/${ns}/${name}/edit`}>edit</Link></>}
       warning={agents.data && n > 0 ? `Used by ${n} agent${n === 1 ? '' : 's'} — changes apply to all of them` : undefined}
       error={t.error}
       target={t.data && {
@@ -50,7 +50,7 @@ export function AgentToolsPage() {
     <BindingsPage
       sib={sib} to={(to) => `/tools/agents/${ns}/${to}`} what="Agent"
       title={name}
-      lede={<>Agent · {ns} · <Link className="ul" to={`/chats/${ns}/${name}`}>chat</Link></>}
+      lede={<>Agent · {ns} · <Link className="ul" to={`/chats/${ns}/${name}`}>chat</Link> · <Link className="ul" to={`/chats/${ns}/${name}/edit`}>edit</Link></>}
       warning={a.data && !inline ? `This agent uses the template ${a.data.spec.template.ref?.name ?? ''}; edit its tools there.` : undefined}
       error={a.error}
       target={inline && {

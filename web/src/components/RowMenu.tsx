@@ -2,7 +2,8 @@
 // button, or along the bottom of the screen where the browser cannot anchor one. A plain group of buttons, not an
 // ARIA menu. In a list: <li className="menu-row"><Link className="row">…</Link><RowMenu …/></li>.
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Dots, Trash } from './Icons'
+import { Link } from 'react-router'
+import { Dots, Pencil, Trash } from './Icons'
 
 export function RowMenu({ label, children }: { label: string; children: ReactNode }) {
   const id = useId()
@@ -36,6 +37,11 @@ export function RowMenu({ label, children }: { label: string; children: ReactNod
       </div>
     </>
   )
+}
+
+/** The menu's Edit: opens the edit page. */
+export function EditItem({ label, to }: { label: string; to: string }) {
+  return <Link className="row-menu-item" to={to} aria-label={`Edit ${label}`}><Pencil />Edit</Link>
 }
 
 /** The menu's Delete: asks first. */

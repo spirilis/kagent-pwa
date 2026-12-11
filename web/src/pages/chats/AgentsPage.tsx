@@ -7,7 +7,7 @@ import { errorText, useAppNamespace, useInfo } from '../../api'
 import { Plus, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
 import { Choice, ChoiceDialog } from '../../components/ChoiceDialog'
-import { DeleteItem, RowMenu } from '../../components/RowMenu'
+import { DeleteItem, EditItem, RowMenu } from '../../components/RowMenu'
 import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { useWrite } from '../../hooks'
 import { isReady, relTime, unwrap, type AgentCR } from '../../kagentApi'
@@ -80,7 +80,10 @@ export function AgentsPage() {
                   <span className="row-meta">{a.metadata.namespace}{a.spec.template.ref ? ` · template ${a.spec.template.ref.name}` : ''}</span>
                 </div>
               </Link>
-              <RowMenu label={a.metadata.name}><DeleteAgentItem agent={a} /></RowMenu>
+              <RowMenu label={a.metadata.name}>
+                <EditItem label={a.metadata.name} to={`/chats/${a.metadata.namespace}/${a.metadata.name}/edit`} />
+                <DeleteAgentItem agent={a} />
+              </RowMenu>
             </li>
           ))}
           <li>

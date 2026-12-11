@@ -16,6 +16,7 @@ build: ui
 test:
 	go test ./...
 	npm --prefix web run -s egress:check
+	npm --prefix web run -s agents:check
 
 vet:
 	go vet ./...

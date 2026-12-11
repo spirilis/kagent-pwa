@@ -647,3 +647,19 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
 Review: one round of fixes. Undoing a policy now waits out kagent's cache; a policy whose creation had no clear
 answer is named in the error; S3 keys must be archives; a tap outside an open menu only closes it. Go tests, the
 fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: no test agents were made there.
+
+## Round 22 — edit agents and templates (2026-12-11), 0.1.22
+- [x] ⋮ → Edit on agents (Chats) and templates (Tools); pencil on the agent card; "edit" on both Tools pages.
+- [x] The create forms gain an edit mode: no name field, harness read-only (CRD: immutable), no new policy. An agent
+  can switch template, or to its own fields (a copy of its template's), and back.
+- [x] Save = overlay on a fresh fetch (`overlayTemplateSpec` / `overlayAgentSpec`): fields the form lacks and fields
+  left as loaded are kept byte for byte; emptied ones removed; unchanged loaded skill/plugin rows skip validation.
+- [x] ConfigMap prompt shown as such ("Write it here instead"); a model off the list shown "(not listed)" and kept.
+- [x] Stale form: save refused when `metadata.generation` changed (kagent's Update ignores resourceVersion).
+- [x] Fake: harness immutable, systemPrompt xor systemPromptFrom, template specs checked on update; seeded
+  outputSchema; `/fake/{agents|agenttemplates}/ns/name` (GET reads, POST bumps generation).
+- Verified: `npm run agents:check` (18), fake selftest 63/63, `make ui-test` all passed (edit agent, to own fields
+  and back, edit template keeping ConfigMap prompt + outputSchema, stale save refused), screenshots read; linode's 11
+  agents and templates round-trip unchanged and none is refused (read-only, `e2e/roundtrip-live.check.ts`).
+- Not done: editing outputSchema, promptTemplate, workspace; renaming.
+

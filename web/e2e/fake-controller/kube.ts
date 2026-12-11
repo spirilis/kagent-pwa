@@ -10,7 +10,8 @@
  *        acquireTime/renewTime must be MicroTime, exactly as the API server parses them)
  *
  * Test hooks: GET /fake/secrets → every Secret with its data decoded, so a test can see what was written;
- * GET /fake/leases → every Lease.
+ * GET /fake/leases → every Lease; GET /fake/{agents|agenttemplates}/{ns}/{name} → the stored object; POST to the
+ * same path → a change made elsewhere (kubectl edit): its generation is bumped.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { refKey, state } from "./data";
@@ -67,6 +68,18 @@ export function handleKube(req: IncomingMessage, res: ServerResponse, path: stri
   }
   if (path === "/fake/leases" && req.method === "GET") {
     send(res, 200, [...leases.values()]);
+    return true;
+  }
+  const obj = /^\/fake\/(agents|agenttemplates)\/([^/]+)\/([^/]+)$/.exec(path);
+  if (obj) {
+    const store = obj[1] === "agents" ? state.agents : state.templates;
+    const k = refKey(decodeURIComponent(obj[2]), decodeURIComponent(obj[3]));
+    const o = store.get(k);
+    if (!o) status(res, 404, "NotFound", `${obj[1]} "${obj[3]}" not found`);
+    else if (req.method === "POST") {
+      o.metadata.generation = (o.metadata.generation ?? 1) + 1;
+      send(res, 200, o);
+    } else send(res, 200, o);
     return true;
   }
   let m = LEASES.exec(path);

@@ -31,6 +31,9 @@ export const Trash = ({ size = 20 }: P) => (
   <Svg size={size}><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5.5M14 11v5.5" /></Svg>
 )
 export const Dots = ({ size }: P) => <Svg size={size}><path d="M12 5v.01M12 12v.01M12 19v.01" strokeWidth="3.4" /></Svg>
+export const Pencil = ({ size = 20 }: P) => (
+  <Svg size={size}><path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" /></Svg>
+)
 export const Pause = ({ size = 20 }: P) => <Svg size={size}><path d="M9 5v14M15 5v14" /></Svg>
 
 /** A small status dot with an accessible name: ok (green), warn (yellow), bad (red), idle (grey). */

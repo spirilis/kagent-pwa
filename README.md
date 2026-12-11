@@ -7,8 +7,8 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
   Swipe left or right to step through the list you opened the chat from: an agent's chats, Recent (every agent's,
   most recently used first) or a schedule's runs. How many chats Recent holds (1–100, 20 by default) is typed on Me and
   kept in the browser.
-  **+ New**, under the agents, makes an agent or an agent template (see [New agents](#new-agents-and-templates)). A
-  row's ⋮ deletes the chat, agent or (on Tools) agent template.
+  **+ New**, under the agents, makes an agent or an agent template (see [New agents](#new-agents-and-templates-and-editing-them)). A
+  row's ⋮ edits an agent or (on Tools) agent template, and deletes a chat, agent or template.
 - **Schedules**: pause, run now, and edit the prompt and the timing.
 - **Tools**: RemoteMCPServers, and binding them to agents and agent templates.
 - **Egress**: EgressPolicies. A rule's credential is a Secret, an Actor JWT, an external
@@ -79,7 +79,7 @@ The proxy already passes each RPC through an `Authorizer` hook (`internal/grpcpr
 RPC a verb and a resource (`internal/grpcproxy/methods.go`), so plugging in a SubjectAccessReview is a single
 change.
 
-## New agents and templates
+## New agents and templates, and editing them
 
 An agent uses an agent template, or is set up with the same fields of its own: description, system prompt, model,
 MCP servers, skills and plugins. Skills and plugins come from Git, an OCI image or S3, pinned to one version (a full
@@ -100,6 +100,19 @@ agent is refused, it deletes the policy again. A policy left without a name gets
 | 502, 503, 504 | the controller failed, could not be reached, or took too long |
 
 Deleting an agent leaves its chats and egress policies. Deleting a template leaves its agents running as they are.
+
+**Editing** (⋮ → Edit, the pencil on an agent's card, or "edit" on a template's Tools page) opens the same form,
+filled in. The name can't be changed, nor the harness (kagent's CRD makes it immutable). An agent can move to another
+template, or to fields of its own: those start as a copy of the template it used, which is left alone. A new egress
+policy can only be made with a new agent.
+
+kagent's Update replaces the whole spec, so a save fetches the object again and lays the form's fields over it:
+what the form doesn't show (output schema, prompt template, workspace, unknown fields, a model's namespace) is kept,
+and so is anything left as it was loaded, byte for byte. A prompt kept in a ConfigMap is shown as such, with "Write it
+here instead". kagent doesn't check versions on Update, so the browser does: if the object's `generation` changed
+since the form opened (kubectl, another tab, a tool change on the Tools page), the save is refused and the form keeps
+what was typed. `npx tsx e2e/roundtrip-live.check.ts <(kubectl get agents.api.kagent.dev,agenttemplates.api.kagent.dev -A -o json)`
+(from `web/`) checks, read-only, that a cluster's objects load and save back unchanged.
 
 ## Typed-in egress credentials
 
@@ -370,7 +383,7 @@ Keep the session key: a new one signs everyone out. The Ingress keeps streamed c
 | `make dev` | Runs the fake controller plus the server at http://127.0.0.1:18080/ui/; sign in as `smoke` / `smoke-test-password-0123` |
 | `make phone` | `make dev`, published on your LAN for a real phone (below) |
 | `make ui-test` | The browser smoke test: Galaxy S26 Ultra, 1440 px and 2560 px, run against the real server and the fake controller in the Playwright image, on their own ports (28080/28083), so it works while `make dev` is up. Screenshots, light and dark, land in `web/e2e-shots/` |
-| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
+| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), the edit-form check (`npm run agents:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
 | `npm --prefix web run fake:selftest` | Checks the fake controller against a running instance |
 | `make sync` | Re-vendors kagent's generated clients and its conversation layer from `../kagent/kagent` (`KAGENT_SRC=…`) |
 

@@ -90,6 +90,7 @@ function admitNew(kind: string, ref: { namespace: string; name: string }, value:
 /** The CRD's rules for an AgentTemplate's spec (an agent's inline one too). */
 function admitTemplateSpec(spec: Json): void {
   if (!(spec.modelConfig as Json | undefined)?.name) throw invalid("spec.modelConfig.name: Required value");
+  if (spec.systemPrompt !== undefined && spec.systemPromptFrom !== undefined) throw invalid("spec: at most one of systemPrompt, systemPromptFrom may be set");
   const source = (at: string, s: Json | undefined) => {
     const git = s?.git as Json | undefined;
     const s3 = (s?.bucket as Json | undefined)?.s3 as Json | undefined;
@@ -172,6 +173,9 @@ export const agentService: Partial<ServiceImpl<typeof AgentService>> = {
     if (!spec.template || Number(template.inline !== undefined) + Number(template.ref !== undefined) !== 1 || !(spec.harnessRef as Json | undefined)?.name) {
       throw invalid("Choose exactly one inline or ref template source and a Harness reference");
     }
+    // kagent's CRD: harnessRef is immutable.
+    if ((spec.harnessRef as Json).name !== ((previous.spec as Json).harnessRef as Json | undefined)?.name) throw invalid("spec.harnessRef: Invalid value: harnessRef is immutable");
+    if (template.inline !== undefined) admitTemplateSpec(template.inline as Json);
     const generation = (previous.metadata.generation ?? 1) + 1;
     const revision = `rev-${stableHash(JSON.stringify(spec))}`;
     const conditions = ((previous.status?.conditions as Json[] | undefined) ?? [])
@@ -247,6 +251,7 @@ export const agentTemplateService: Partial<ServiceImpl<typeof AgentTemplateServi
     const previous = state.templates.get(refKey(ref.namespace, ref.name));
     if (!previous) throw notFound(`AgentTemplate ${ref.namespace}/${ref.name}`);
     const next = valueOf(request.resource, "AgentTemplate");
+    admitTemplateSpec(next.spec ?? {});
     const updated: K8sObject = {
       apiVersion: KAGENT_API_VERSION,
       kind: "AgentTemplate",

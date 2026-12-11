@@ -3,8 +3,9 @@
 // inside. What comes from an AgentTemplate sits in a box named after it; the Agent's own settings (harness,
 // egress policies, workspace, status) sit outside it. The template is read only while the card is open.
 import { useEffect, useRef, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { errorText } from '../../api'
-import { Cross } from '../../components/Icons'
+import { Cross, Pencil } from '../../components/Icons'
 import { condition, isReady, type AgentCR, type AgentTemplateSpec, type ArtifactSource } from '../../kagentApi'
 import { useTemplate } from '../tools/tools'
 
@@ -43,6 +44,7 @@ export function AgentDetails({ agent, open, onClose }: { agent: AgentCR; open: b
           <span className="eyebrow">Agent</span>
           <h2 id="agent-details-title" className="card-dialog-title">{name}</h2>
         </div>
+        <Link className="icon-btn" to={`/chats/${ns}/${name}/edit`} aria-label={`Edit ${name}`}><Pencil size={22} /></Link>
         <button type="button" className="icon-btn" aria-label="Close agent details" onClick={onClose}><Cross size={22} /></button>
       </div>
       {open && (
