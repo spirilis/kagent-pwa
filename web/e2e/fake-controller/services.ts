@@ -6,6 +6,8 @@ import { clone as pbClone, create, type JsonObject } from "@bufbuild/protobuf";
 import { Code, ConnectError, type ServiceImpl } from "@connectrpc/connect";
 import { SystemService } from "../../src/gen/kagent/api/v1/system_pb";
 import { AgentService } from "../../src/gen/kagent/api/v1/agents_pb";
+import { HarnessService } from "../../src/gen/kagent/api/v1/harnesses_pb";
+import { ModelService } from "../../src/gen/kagent/api/v1/models_pb";
 import { AgentTemplateService } from "../../src/gen/kagent/api/v1/agent_templates_pb";
 import { SessionService } from "../../src/gen/kagent/api/v1/sessions_pb";
 import { RuntimeOperation, RuntimeState } from "../../src/gen/kagent/api/v1/runtime_pb";
@@ -22,6 +24,9 @@ import { ToolService } from "../../src/gen/kagent/api/v1/tools_pb";
 import { EgressPolicyService } from "../../src/gen/kagent/api/v1/egress_policies_pb";
 import { caller } from "./identity";
 import {
+  HARNESS,
+  MODEL_CONFIG,
+  NAMESPACE,
   NAMESPACES,
   SEEDED,
   egressCondition,
@@ -73,6 +78,40 @@ function stableHash(text: string): string {
   return hash.toString(16).padStart(8, "0");
 }
 
+/** What the create calls refuse of a resource, before its spec: metadata that disagrees, and a bad or taken name. */
+function admitNew(kind: string, ref: { namespace: string; name: string }, value: K8sObject, taken: Map<string, K8sObject>): void {
+  if (value.metadata?.name !== ref.name || (value.metadata.namespace ?? ref.namespace) !== ref.namespace) {
+    throw invalid(`${kind} reference does not match resource metadata`);
+  }
+  if (!/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/.test(ref.name)) throw invalid(`${kind} name is invalid`);
+  if (taken.has(refKey(ref.namespace, ref.name))) throw new ConnectError(`${kind} already exists`, Code.AlreadyExists);
+}
+
+/** The CRD's rules for an AgentTemplate's spec (an agent's inline one too). */
+function admitTemplateSpec(spec: Json): void {
+  if (!(spec.modelConfig as Json | undefined)?.name) throw invalid("spec.modelConfig.name: Required value");
+  const source = (at: string, s: Json | undefined) => {
+    const git = s?.git as Json | undefined;
+    const s3 = (s?.bucket as Json | undefined)?.s3 as Json | undefined;
+    if (!s || [s.oci, s.git, s.bucket].filter((x) => x !== undefined).length !== 1) throw invalid(`${at}.source: exactly one of oci, git or bucket`);
+    if (s.oci !== undefined && !/^[^\s@]+@sha256:[0-9a-f]{64}$/.test(String(s.oci))) throw invalid(`${at}.source.oci: not pinned to a digest`);
+    if (git && (!/^https?:\/\//.test(String(git.url)) || !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(String(git.commit)))) throw invalid(`${at}.source.git: Invalid value`);
+    if (s.bucket !== undefined && !(s3?.endpoint && s3.bucket && s3.key && s3.versionId)) throw invalid(`${at}.source.bucket.s3: Required value`);
+  };
+  const names = ((spec.skills as Json[] | undefined) ?? []).map((s, i) => {
+    source(`spec.skills[${i}]`, s.source as Json | undefined);
+    return String(s.name ?? "");
+  });
+  ((spec.plugins as Json[] | undefined) ?? []).forEach((p, i) => {
+    source(`spec.plugins[${i}]`, p.source as Json | undefined);
+    names.push(...((p.skills as string[] | undefined) ?? []));
+  });
+  if (names.some((n) => !n) || new Set(names).size !== names.length) throw invalid("spec.skills: every skill needs a name of its own");
+}
+
+/** How long a new agent takes to become ready. */
+const READY_MS = 2000;
+
 export const agentService: Partial<ServiceImpl<typeof AgentService>> = {
   listAgents(request, context) {
     caller(context);
@@ -87,6 +126,40 @@ export const agentService: Partial<ServiceImpl<typeof AgentService>> = {
     const found = state.agents.get(refKey(ref.namespace, ref.name));
     if (!found) throw notFound(`Agent ${ref.namespace}/${ref.name}`);
     return { agent: agentMessage(found) };
+  },
+  createAgent(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "Agent");
+    const value = valueOf(request.resource, "Agent");
+    admitNew("Agent", ref, value, state.agents);
+    const spec = value.spec ?? {};
+    const template = (spec.template ?? {}) as Json;
+    if (Number(template.inline !== undefined) + Number(template.ref !== undefined) !== 1 || !(spec.harnessRef as Json | undefined)?.name) {
+      throw invalid("Choose exactly one inline or ref template source and a Harness reference");
+    }
+    if (template.inline !== undefined) admitTemplateSpec(template.inline as Json);
+    const now = new Date().toISOString();
+    const ready = (status: string, reason: string): Json => ({ type: "Ready", status, reason, message: reason, observedGeneration: 1, lastTransitionTime: new Date().toISOString() });
+    const made = json({
+      apiVersion: KAGENT_API_VERSION, kind: "Agent",
+      metadata: { name: ref.name, namespace: ref.namespace, uid: crypto.randomUUID(), generation: 1, resourceVersion: nextResourceVersion(), creationTimestamp: now },
+      spec, status: { observedGeneration: 1, conditions: [ready("False", "ActorTemplatePending"), ...egressCondition(spec, ref.namespace, 1)] },
+    }) as unknown as K8sObject;
+    const key = refKey(ref.namespace, ref.name);
+    state.agents.set(key, made);
+    setTimeout(() => {
+      const cur = state.agents.get(key);
+      if (!cur || cur.metadata.uid !== made.metadata.uid) return;
+      const conditions = (cur.status?.conditions as Json[]).filter((c) => c.type !== "Ready");
+      state.agents.set(key, { ...cur, status: { ...cur.status, latestSuccessfulRevision: `rev-${ref.name}-1`, conditions: [...conditions, ready("True", "Ready")] } });
+    }, READY_MS).unref();
+    return { agent: agentMessage(made) };
+  },
+  deleteAgent(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "Agent");
+    if (!state.agents.delete(refKey(ref.namespace, ref.name))) throw notFound(`Agent ${ref.namespace}/${ref.name}`);
+    return {};
   },
   updateAgent(request, context) {
     caller(context);
@@ -148,6 +221,26 @@ export const agentTemplateService: Partial<ServiceImpl<typeof AgentTemplateServi
     if (!found) throw notFound(`AgentTemplate ${ref.namespace}/${ref.name}`);
     return { agentTemplate: templateMessage(found) };
   },
+  createAgentTemplate(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "AgentTemplate");
+    const value = valueOf(request.resource, "AgentTemplate");
+    admitNew("AgentTemplate", ref, value, state.templates);
+    admitTemplateSpec(value.spec ?? {});
+    const made = json({
+      apiVersion: KAGENT_API_VERSION, kind: "AgentTemplate",
+      metadata: { name: ref.name, namespace: ref.namespace, uid: crypto.randomUUID(), generation: 1, resourceVersion: nextResourceVersion(), creationTimestamp: new Date().toISOString() },
+      spec: value.spec,
+    }) as unknown as K8sObject;
+    state.templates.set(refKey(ref.namespace, ref.name), made);
+    return { agentTemplate: templateMessage(made) };
+  },
+  deleteAgentTemplate(request, context) {
+    caller(context);
+    const ref = requireRef(request.ref, "AgentTemplate");
+    if (!state.templates.delete(refKey(ref.namespace, ref.name))) throw notFound(`AgentTemplate ${ref.namespace}/${ref.name}`);
+    return {};
+  },
   updateAgentTemplate(request, context) {
     caller(context);
     const ref = requireRef(request.ref, "AgentTemplate");
@@ -167,6 +260,26 @@ export const agentTemplateService: Partial<ServiceImpl<typeof AgentTemplateServi
     };
     state.templates.set(refKey(ref.namespace, ref.name), json(updated) as unknown as K8sObject);
     return { agentTemplate: templateMessage(updated) };
+  },
+};
+
+// What a new agent chooses from.
+export const harnessService: Partial<ServiceImpl<typeof HarnessService>> = {
+  listHarnesses(request, context) {
+    caller(context);
+    const all = [{ ref: { namespace: NAMESPACE, name: HARNESS }, runtime: "claude" }, { ref: { namespace: "platform", name: "elsewhere" }, runtime: "claude" }];
+    return { harnesses: all.filter((h) => !request.namespace || h.ref.namespace === request.namespace) };
+  },
+};
+
+export const modelService: Partial<ServiceImpl<typeof ModelService>> = {
+  listModelConfigs(_request, context) {
+    caller(context);
+    return { modelConfigs: [
+      { ref: { namespace: NAMESPACE, name: "another-model-config" } },
+      { ref: { namespace: NAMESPACE, name: MODEL_CONFIG } },
+      { ref: { namespace: "platform", name: "elsewhere" } },
+    ] };
   },
 };
 

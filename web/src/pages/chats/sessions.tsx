@@ -2,8 +2,8 @@
 // opened from, in the same order).
 import { useQuery } from '@tanstack/react-query'
 import { errorText, useAppNamespace } from '../../api'
-import { Trash } from '../../components/Icons'
 import { useShell } from '../../components/Layout'
+import { DeleteItem } from '../../components/RowMenu'
 import { A2AService } from '../../gen/a2a_pb'
 import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
 import { useWrite } from '../../hooks'
@@ -99,19 +99,13 @@ export function useRecentChats(fresh = false, enabled = true) {
   })
 }
 
-/** The action behind a swiped chat row: delete it, after asking. */
-export function DeleteChatButton({ id, name }: { id: string; name: string }) {
+/** Delete in a chat row's ⋮ menu. */
+export function DeleteChatItem({ id, name }: { id: string; name: string }) {
   const { toast } = useShell()
   const del = useWrite(() => rpc(SessionService).deleteSession({ sessionId: id }))
   const label = name || 'Untitled chat'
   return (
-    <button type="button" className="swipe-act swipe-act-danger" aria-label={`Delete chat ${label}`}
-      disabled={del.isPending}
-      onClick={() => {
-        if (!window.confirm(`Delete the chat “${label}”?`)) return
-        del.mutate(undefined, { onSuccess: () => toast('Chat deleted'), onError: (e) => toast(errorText(e)) })
-      }}>
-      <Trash />Delete
-    </button>
+    <DeleteItem label={`chat ${label}`} question={() => `Delete the chat “${label}”?`} disabled={del.isPending}
+      onDelete={() => del.mutate(undefined, { onSuccess: () => toast('Chat deleted'), onError: (e) => toast(errorText(e)) })} />
   )
 }

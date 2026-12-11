@@ -7,6 +7,8 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
   Swipe left or right to step through the list you opened the chat from: an agent's chats, Recent (every agent's,
   most recently used first) or a schedule's runs. How many chats Recent holds (1–100, 20 by default) is typed on Me and
   kept in the browser.
+  **+ New**, under the agents, makes an agent or an agent template (see [New agents](#new-agents-and-templates)). A
+  row's ⋮ deletes the chat, agent or (on Tools) agent template.
 - **Schedules**: pause, run now, and edit the prompt and the timing.
 - **Tools**: RemoteMCPServers, and binding them to agents and agent templates.
 - **Egress**: EgressPolicies. A rule's credential is a Secret, an Actor JWT, an external
@@ -23,7 +25,7 @@ no sidecar.
 ```
 phone ──HTTPS──▶ kagent-pwa ─────────────────────────────▶ kagent-controller :8083
                   /ui/              the embedded React app
-                  /api/v1/…         info, login, whoami, egress-secrets, … (its own)
+                  /api/v1/…         info, login, whoami, agents, egress-secrets, … (its own)
                   /api/<svc>/<rpc>  gRPC-Web: allowlisted RPCs; the browser's
                                     token is swapped for an asserted identity
                   /authorize, /token, /callback …   OAuth (generic-go-mcp)
@@ -76,6 +78,28 @@ That would happen either through a SubjectAccessReview (`user=name`, `groups=gro
 The proxy already passes each RPC through an `Authorizer` hook (`internal/grpcproxy`). The allowlist gives every
 RPC a verb and a resource (`internal/grpcproxy/methods.go`), so plugging in a SubjectAccessReview is a single
 change.
+
+## New agents and templates
+
+An agent uses an agent template, or is set up with the same fields of its own: description, system prompt, model,
+MCP servers, skills and plugins. Skills and plugins come from Git, an OCI image or S3, pinned to one version (a full
+commit ID, a digest, an object version), as kagent requires. The harness can't be changed after an agent is made.
+
+An agent can get a new egress policy along with it. The browser sends both to `POST /api/v1/agents`, and the server
+makes the policy, the Secret for any [typed-in credentials](#typed-in-egress-credentials), then the agent; if the
+agent is refused, it deletes the policy again. A policy left without a name gets the agent's, or `<agent>-1`,
+`<agent>-2`… when that is taken: the server tries each name by creating it, so two requests never get the same one.
+
+| Answer | When |
+|---|---|
+| 201 `{namespace, name, egressPolicy?}` | created |
+| 400 `invalid` | kagent (or this server) refuses it, with the reason |
+| 403 `forbidden` | kagent says you may not |
+| 409 `agent_exists`, `policy_exists` | the agent's name, or the policy name you typed, is taken |
+| 501 `not_configured` | the server cannot call the controller (its URL is not plain `http://`), or has no Kubernetes API for typed-in credentials |
+| 502, 503, 504 | the controller failed, could not be reached, or took too long |
+
+Deleting an agent leaves its chats and egress policies. Deleting a template leaves its agents running as they are.
 
 ## Typed-in egress credentials
 

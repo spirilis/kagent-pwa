@@ -181,7 +181,7 @@ func TestProxyRefusesUnlistedMethods(t *testing.T) {
 	for _, m := range []string{
 		"/api/kagent.runtime.v1.TaskStoreService/GetTask",
 		"/api/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
-		"/api/kagent.api.v1.AgentService/DeleteAgent",
+		"/api/kagent.api.v1.AgentService/CreateAgent", // only through POST /api/v1/agents
 	} {
 		rec := do(h, "POST", m, tok, map[string]string{"Content-Type": "application/grpc-web+proto"}, "")
 		if rec.Header().Get("Grpc-Status") != "12" {

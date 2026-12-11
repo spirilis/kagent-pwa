@@ -159,6 +159,30 @@ a.row:active, .row a.row-body:active { background: var(--row-press-bg); }
 .add-slot { flex: 0 0 72px; height: 44px; border: 2px dashed var(--dash); border-radius: 10px; display: flex; align-items: center; justify-content: center; }
 .add-row .input { flex: 1; min-width: 0; }
 
+/* A row with a ⋮ menu at its end (components/RowMenu.tsx): the popover hangs under the button, or lies along the
+   bottom of the screen where the browser has no anchor positioning. */
+.menu-row { display: flex; align-items: center; padding-right: 4px; }
+.menu-row > .row { flex: 1; min-width: 0; }
+.menu-row > .icon-btn { color: var(--muted); }
+.row-menu { min-width: 168px; padding: 4px; border: 2px solid var(--edge); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 3px 0 var(--edge); }
+@supports (position-area: block-end) {
+  .row-menu { inset: auto; margin: 0; position-area: block-end span-inline-start; position-try-fallbacks: flip-block; }
+}
+@supports not (position-area: block-end) {
+  .row-menu { position: fixed; inset: auto 12px calc(12px + env(safe-area-inset-bottom)); width: auto; margin: 0; }
+}
+.row-menu-item { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font-size: 16px; font-weight: 600; text-align: left; }
+.row-menu-item:hover { background: var(--nav-hover-bg); }
+.row-menu-danger { color: var(--danger-text); }
+
+/* A question with a button per answer (components/ChoiceDialog.tsx). */
+.choice-dialog { width: calc(100vw - 48px); max-width: 420px; margin: auto; padding: 20px; border: 2px solid var(--edge); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 6px 0 var(--edge); }
+.choice-dialog[open] { display: flex; flex-direction: column; gap: 12px; }
+.choice-dialog::backdrop { background: var(--scrim); }
+.choice { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 2px solid var(--edge); border-radius: 12px; background: var(--surface); color: var(--text); text-align: left; }
+.choice:hover { background: var(--nav-hover-bg); }
+.chip-wrap { max-width: 100%; height: auto; overflow-wrap: anywhere; text-align: left; }
+
 /* Rows with actions behind them (components/SwipeRow.tsx). */
 .swipe-row { position: relative; overflow: hidden; }
 .swipe-front { position: relative; z-index: 1; background: var(--surface); transition: transform .2s ease-out; touch-action: pan-y pinch-zoom; }
@@ -169,7 +193,6 @@ a.row:active, .row a.row-body:active { background: var(--row-press-bg); }
 .swipe-act { flex: none; width: 84px; border: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 13px; font-weight: 600; background: var(--surface-2); color: var(--text); }
 .swipe-act:disabled { opacity: .6; }
 .swipe-act-primary { background: var(--primary); color: var(--on-primary); }
-.swipe-act-danger { background: var(--danger-fill); color: var(--on-danger); }
 @media (prefers-reduced-motion: reduce) { .swipe-front, .swipe-actions { transition: none; } }
 
 /* ---------- sign-in, facts, toast ---------- */

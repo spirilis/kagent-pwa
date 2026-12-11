@@ -70,16 +70,21 @@ func (s *Server) putEgressSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 func secretProblem(w http.ResponseWriter, err error) {
+	status, code, detail := secretProblemOf(err)
+	problem(w, status, code, detail)
+}
+
+func secretProblemOf(err error) (status int, code, detail string) {
 	switch {
 	case errors.Is(err, manualsecret.ErrInvalid):
-		problem(w, http.StatusBadRequest, "invalid", err.Error())
+		return http.StatusBadRequest, "invalid", err.Error()
 	case errors.Is(err, manualsecret.ErrPolicyNotFound):
-		problem(w, http.StatusNotFound, "policy_not_found", err.Error())
+		return http.StatusNotFound, "policy_not_found", err.Error()
 	case errors.Is(err, manualsecret.ErrNotOurs):
-		problem(w, http.StatusConflict, "not_managed", "a Secret of that name exists and was not created by kagent-pwa; it is left alone")
+		return http.StatusConflict, "not_managed", "a Secret of that name exists and was not created by kagent-pwa; it is left alone"
 	case errors.Is(err, manualsecret.ErrConflict):
-		problem(w, http.StatusConflict, "conflict", "the Secret changed while saving; try again")
+		return http.StatusConflict, "conflict", "the Secret changed while saving; try again"
 	default:
-		problem(w, http.StatusBadGateway, "kubernetes", "the Kubernetes API refused or failed: "+err.Error())
+		return http.StatusBadGateway, "kubernetes", "the Kubernetes API refused or failed: " + err.Error()
 	}
 }

@@ -44,7 +44,7 @@ export interface ToolBinding {
 export interface ArtifactSource {
   oci?: string
   git?: { url: string; commit: string }
-  bucket?: { s3: { endpoint: string; bucket: string; key: string } }
+  bucket?: { s3: { endpoint: string; bucket: string; key: string; versionId?: string; region?: string } }
   path?: string
 }
 

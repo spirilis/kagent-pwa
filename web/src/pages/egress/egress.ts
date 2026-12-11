@@ -165,7 +165,8 @@ export function ruleFromDraft(r: RuleDraft, policy = '', key = ''): EgressRule {
     ...(r.credential === 'secret'
       ? { secretKeyRef: { name: r.secretName.trim(), key: r.secretKey.trim() } }
       : r.credential === 'manual'
-        ? { secretKeyRef: { name: manualSecretName(policy), key } }
+        // Without a policy name (the server will pick it) there is no Secret name either.
+        ? { secretKeyRef: policy ? { name: manualSecretName(policy), key } : ({ key } as { name: string; key: string }) }
         : r.credential === 'provider'
           ? { credentialProvider: { name: r.providerName.trim(), path: r.providerPath.trim() } }
           : { actorJwt: { audiences: splitAudiences(r.audiences), ...(seconds ? { expirationSeconds: Number(seconds) } : {}) } }),
@@ -262,10 +263,12 @@ export interface DraftIssues {
   count: number
 }
 
-export function draftIssues(d: PolicyDraft, isNew: boolean): DraftIssues {
+/** `nameOptional`: a new policy made with an agent, named by the server when its name is blank. */
+export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false): DraftIssues {
   const policy: string[] = []
   if (isNew) {
-    const n = subdomainProblem(d.name.trim(), 'name')
+    const name = d.name.trim()
+    const n = !nameOptional ? subdomainProblem(name, 'name') : name ? labelProblem(name, 'policy name') : undefined
     if (n) policy.push(n)
     const ns = labelProblem(d.namespace.trim(), 'namespace')
     if (ns) policy.push(ns)
@@ -309,6 +312,17 @@ export function draftIssues(d: PolicyDraft, isNew: boolean): DraftIssues {
 
 // ---------- writes ----------
 
+/** The values typed into "Enter value" rules, by Secret key. */
+function typedValues(d: PolicyDraft, keys: Map<number, string>): Record<string, string> {
+  const values: Record<string, string> = {}
+  for (const dest of d.destinations) for (const r of dest.rules) if (r.credential === 'manual' && r.value) values[keys.get(r.id)!] = r.value
+  return values
+}
+
+/** A policy to be made along with an agent (POST /api/v1/agents), where the server names its Secret. */
+export const newPolicyRequest = (d: PolicyDraft) =>
+  ({ name: d.name.trim(), destinations: specFromDraft({ ...d, name: '' }).destinations, values: typedValues(d, manualKeys(d)) })
+
 /** What a save did: the policy's ref, and the typed-in secret's error if only that part failed. */
 export interface SaveResult {
   namespace: string
@@ -326,8 +340,7 @@ export async function savePolicy(d: PolicyDraft, existing?: EgressPolicyCR): Pro
   const ref = { namespace: res.metadata.namespace ?? '', name: res.metadata.name }
   const body = { ref, resource: wrap('EgressPolicy', res) }
   const keys = manualKeys(d)
-  const values: Record<string, string> = {}
-  for (const dest of d.destinations) for (const r of dest.rules) if (r.credential === 'manual' && r.value) values[keys.get(r.id)!] = r.value
+  const values = typedValues(d, keys)
   const hadManual = !!existing && (existing.spec.destinations ?? []).some((x) =>
     destinationRules(x).some((r) => r.secretKeyRef?.name === manualSecretName(ref.name)))
   const writeSecret = () => api.putEgressSecret(ref.name, [...keys.values()], values)

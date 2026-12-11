@@ -6,8 +6,8 @@
   ui/src/api/ApiError.ts      -> web/src/kagent/ApiError.ts
   ui/src/api/hooks/useConversation.ts, ui/src/api/randomId.ts -> web/src/kagent/...
   ui/src/components/conversation/useDictation.ts -> web/src/kagent/useDictation.ts
-  go/api/gen/kagent/api/v1/{sessions,sessions_grpc,common,runtime}.pb.go -> internal/gen/kagent/api/v1
-                              grpc-go stubs the server's titler calls SessionService with
+  go/api/gen/kagent/api/v1/{sessions,agents,egress_policies}{,_grpc}.pb.go, {common,runtime}.pb.go -> internal/gen/kagent/api/v1
+                              grpc-go stubs for the server's own calls (titling, creating agents)
 
 Their app-level imports are small shims this script does not touch: web/src/kagent/{transport,shareToken,
 runtimeConfig}.ts and web/src/kagent/conversation/index.ts; attachments.ts loses its markdown link finder.
@@ -22,7 +22,8 @@ kagent is Apache-2.0; the copied files keep their content and web/src/kagent/SOU
 import argparse, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-GO_STUBS = ['sessions.pb.go', 'sessions_grpc.pb.go', 'common.pb.go', 'runtime.pb.go']
+GO_STUBS = ['sessions.pb.go', 'sessions_grpc.pb.go', 'common.pb.go', 'runtime.pb.go', 'agents.pb.go', 'agents_grpc.pb.go',
+            'egress_policies.pb.go', 'egress_policies_grpc.pb.go']
 GO_SRC = 'go/api/gen/kagent/api/v1'
 
 def vendor_go(src, rev):

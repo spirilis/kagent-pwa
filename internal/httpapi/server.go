@@ -37,6 +37,7 @@ var Routes = []Route{
 	{Method: "GET", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).getEgressSecret},
 	{Method: "PUT", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).putEgressSecret},
 	{Method: "GET", Pattern: "/api/v1/credential-providers", Handler: (*Server).credentialProviders},
+	{Method: "POST", Pattern: "/api/v1/agents", Handler: (*Server).createAgent},
 	// Chat titles: worked by one replica (the titler Lease); the others forward these three to it.
 	{Method: "POST", Pattern: "/api/v1/chats/{id}/title", Handler: titleRoute((*Server).requestTitle)},
 	{Method: "GET", Pattern: "/api/v1/titles", Handler: titleRoute((*Server).titleStatus)},
@@ -65,6 +66,8 @@ type Server struct {
 	TitlerPollMs, TitlerMaxOutstanding int
 	// Secrets writes typed-in egress credentials; nil when there is no Kubernetes API.
 	Secrets *manualsecret.Store
+	// Agents binds the controller to a user, for creating agents; nil when the server cannot call it itself.
+	Agents func(identity.User) (AgentController, error)
 	// Authz is the RBAC hook (allow-all today), shared with the gRPC-Web proxy.
 	Authz  grpcproxy.Authorizer
 	Logger *slog.Logger

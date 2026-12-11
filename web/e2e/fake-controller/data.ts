@@ -25,6 +25,7 @@ import { KAGENT_API_VERSION, clone, nextCronTime, ts } from "./util";
 export const SEEDED = "*";
 export const NAMESPACE = "kagent";
 export const MODEL_CONFIG = "default-model-config";
+export const HARNESS = "k8s-agent";
 
 export type Json = Record<string, unknown>;
 

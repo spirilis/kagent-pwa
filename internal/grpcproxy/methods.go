@@ -17,7 +17,7 @@ const (
 
 // Methods is the allowlist. Anything else under /api is refused before it reaches the controller:
 // runtime-only services (task store, memory, bootstrap, agent identity), reflection, health, and admin
-// surfaces the phone UI does not offer (Substrate, harnesses, sandboxes, model configs).
+// surfaces the phone UI does not offer (Substrate, sandboxes, changing harnesses or model configs).
 var Methods = map[string]Method{
 	kagent + "SystemService/GetVersion":     {"get", "version", false},
 	kagent + "SystemService/GetCurrentUser": {"get", "users", false},
@@ -25,9 +25,12 @@ var Methods = map[string]Method{
 	kagent + "AgentService/ListAgents":  {"list", "agents", false},
 	kagent + "AgentService/GetAgent":    {"get", "agents", false},
 	kagent + "AgentService/UpdateAgent": {"update", "agents", false},
+	kagent + "AgentService/DeleteAgent": {"delete", "agents", false}, // created through POST /api/v1/agents
 
 	kagent + "AgentTemplateService/ListAgentTemplates":  {"list", "agenttemplates", false},
 	kagent + "AgentTemplateService/GetAgentTemplate":    {"get", "agenttemplates", false},
+	kagent + "AgentTemplateService/CreateAgentTemplate": {"create", "agenttemplates", false},
+	kagent + "AgentTemplateService/DeleteAgentTemplate": {"delete", "agenttemplates", false},
 	kagent + "AgentTemplateService/UpdateAgentTemplate": {"update", "agenttemplates", false},
 
 	kagent + "SessionService/CreateSession":     {"create", "sessions", false},
@@ -57,6 +60,7 @@ var Methods = map[string]Method{
 	kagent + "EgressPolicyService/UpdateEgressPolicy": {"update", "egresspolicies", false},
 	kagent + "EgressPolicyService/DeleteEgressPolicy": {"delete", "egresspolicies", false},
 
+	kagent + "HarnessService/ListHarnesses":  {"list", "harnesses", false},
 	kagent + "ModelService/ListModelConfigs": {"list", "modelconfigs", false},
 
 	// Chat. The tenant ("namespace/agent") and contextId (the session id) are inside the message.

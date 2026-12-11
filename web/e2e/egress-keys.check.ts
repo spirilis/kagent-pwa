@@ -1,6 +1,6 @@
 // The Secret keys of typed-in egress credentials, over several rules and destinations, and credential providers:
 // npm run egress:check (also part of `make test`). Exits non-zero on a failure.
-import { manualKeys, specFromDraft, draftFromPolicy, draftIssues, emptyRule, type PolicyDraft, type RuleDraft } from '../src/pages/egress/egress'
+import { manualKeys, newPolicyRequest, specFromDraft, draftFromPolicy, draftIssues, emptyRule, type PolicyDraft, type RuleDraft } from '../src/pages/egress/egress'
 let fails = 0
 const ok = (c: boolean, what: string) => { console.log(`${c ? 'PASS' : 'FAIL'} ${what}`); if (!c) fails++ }
 const rule = (header: string, over: Partial<RuleDraft> = {}): RuleDraft => ({ ...emptyRule(true), header, value: 'v', ...over })
@@ -16,6 +16,13 @@ ok(k.get(a1.id) === 'api.x.com.authorization' && k.get(a2.id) === 'api.x.com.x-a
 ok(k.get(b1.id) === 'api.x.com_8443.authorization' && k.get(c1.id) === 'http_api.x.com.authorization', 'port and http scheme are part of the key, so no -2 suffixes')
 const spec = JSON.stringify(specFromDraft(d))
 ok(['api.x.com.x-api-key', 'http_api.x.com.authorization'].every((x) => spec.includes(x)) && (spec.match(/p-userui-manual/g) ?? []).length === 6, 'every rule in the spec points at p-userui-manual and its own key')
+
+// A policy made with a new agent: the server picks its name, so a typed-in rule names only its key.
+const np = newPolicyRequest({ ...draft([['https://api.x.com', [a1, rule('X-Old', { credential: 'secret', secretName: 's', secretKey: 'k' })]]]), name: ' ' })
+ok(np.name === '' && np.values['api.x.com.authorization'] === 'v' && JSON.stringify(np.destinations[0].rules?.map((r) => r.secretKeyRef)) === '[{"key":"api.x.com.authorization"},{"name":"s","key":"k"}]',
+  'a policy made with an agent leaves the Secret of its typed-in values to the server')
+const unnamed = { ...draft([['https://api.x.com', [a1]]]), name: '' }
+ok(draftIssues(unnamed, true, true).count === 0 && draftIssues(unnamed, true).count > 0 && draftIssues({ ...unnamed, name: 'a.b' }, true, true).count === 1, 'only a policy made with an agent may have no name')
 
 // Order bug: a stored rule later in the list keeps its key; a new rule earlier with the same base gets -2.
 const fresh = rule('Authorization')

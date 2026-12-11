@@ -20,6 +20,8 @@ import { connectNodeAdapter } from "@connectrpc/connect-node";
 import { A2AService } from "../../src/gen/a2a_pb";
 import { SystemService } from "../../src/gen/kagent/api/v1/system_pb";
 import { AgentService } from "../../src/gen/kagent/api/v1/agents_pb";
+import { HarnessService } from "../../src/gen/kagent/api/v1/harnesses_pb";
+import { ModelService } from "../../src/gen/kagent/api/v1/models_pb";
 import { AgentTemplateService } from "../../src/gen/kagent/api/v1/agent_templates_pb";
 import { SessionService } from "../../src/gen/kagent/api/v1/sessions_pb";
 import { ScheduledRunService } from "../../src/gen/kagent/api/v1/scheduled_runs_pb";
@@ -33,6 +35,8 @@ import {
   agentService,
   agentTemplateService,
   egressPolicyService,
+  harnessService,
+  modelService,
   scheduledRunService,
   sessionService,
   systemService,
@@ -51,6 +55,8 @@ function routes(router: ConnectRouter): void {
   router.service(SystemService, systemService);
   router.service(AgentService, agentService);
   router.service(AgentTemplateService, agentTemplateService);
+  router.service(HarnessService, harnessService);
+  router.service(ModelService, modelService);
   router.service(SessionService, sessionService);
   router.service(ScheduledRunService, scheduledRunService);
   router.service(ToolService, toolService);

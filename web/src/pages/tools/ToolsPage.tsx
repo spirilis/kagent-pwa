@@ -1,10 +1,13 @@
 // Tools home: MCP servers (add first), then the agent templates and the agents with inline templates that
 // bind them. Each row opens its own screen.
 import { Link } from 'react-router'
-import { useAppNamespace } from '../../api'
-import { errorText } from '../../api'
+import { errorText, useAppNamespace } from '../../api'
 import { Chevron, Plus } from '../../components/Icons'
-import { TopBar } from '../../components/Layout'
+import { TopBar, useShell } from '../../components/Layout'
+import { DeleteItem, RowMenu } from '../../components/RowMenu'
+import { useWrite } from '../../hooks'
+import type { AgentTemplateCR, ToolBinding } from '../../kagentApi'
+import { deleteTemplate } from '../agents/create'
 import { useAgents } from '../chats/AgentsPage'
 import { boundServers, kindOf, splitRef, usesTemplate, useTemplates, useToolServers } from './tools'
 
@@ -62,7 +65,7 @@ export function ToolsPage() {
               const ns = t.metadata.namespace ?? ''
               const used = (agents.data ?? []).filter((a) => usesTemplate(a, t.metadata)).length
               return (
-                <li key={`${ns}/${t.metadata.name}`}>
+                <li key={`${ns}/${t.metadata.name}`} className="menu-row">
                   <Link className="row" to={`/tools/templates/${ns}/${t.metadata.name}`}>
                     <div className="row-body">
                       <span className="row-name one-line">{t.metadata.name}</span>
@@ -71,8 +74,8 @@ export function ToolsPage() {
                         {ns} · {plural(boundServers(t.spec.tools, ns).length, 'server')} · used by {plural(used, 'agent')}
                       </span>
                     </div>
-                    <Chevron />
                   </Link>
+                  <RowMenu label={t.metadata.name}><DeleteTemplateItem template={t} /></RowMenu>
                 </li>
               )
             })}
@@ -105,5 +108,26 @@ export function ToolsPage() {
         )}
       </section>
     </>
+  )
+}
+
+/** Delete in a template row's ⋮ menu. */
+function DeleteTemplateItem({ template }: { template: AgentTemplateCR }) {
+  const { namespace = '', name } = template.metadata
+  const { toast } = useShell()
+  const agents = useAgents(true)
+  const templates = useTemplates()
+  const del = useWrite(() => deleteTemplate(namespace, name))
+  const question = () => {
+    const asSubAgent = (tools: ToolBinding[] | undefined) => !!tools?.some((b) => b.subAgent?.templateRef?.name === name)
+    const users = [
+      ...(agents.data ?? []).filter((a) => usesTemplate(a, template.metadata) || asSubAgent(a.spec.template.inline?.tools)).map((a) => a.metadata.name),
+      ...(templates.data ?? []).filter((t) => t.metadata.namespace === namespace && asSubAgent(t.spec.tools)).map((t) => `${t.metadata.name} (template)`),
+    ]
+    return `Delete the agent template “${name}”?${users.length ? ` Still used by ${users.join(', ')}: what is running keeps running, but can no longer be updated.` : ''}`
+  }
+  return (
+    <DeleteItem label={`agent template ${name}`} question={question} disabled={del.isPending}
+      onDelete={() => del.mutate(undefined, { onSuccess: () => toast('Agent template deleted'), onError: (e) => toast(errorText(e)) })} />
   )
 }

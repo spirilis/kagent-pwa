@@ -6,6 +6,7 @@ import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { AgentTemplateService } from '../../gen/kagent/api/v1/agent_templates_pb'
 import { ToolService, type ToolServer } from '../../gen/kagent/api/v1/tools_pb'
 import {
+  isReady,
   unwrap,
   wrap,
   type AgentCR,
@@ -83,6 +84,8 @@ export function useAgent(namespace: string, name: string) {
   return useQuery({
     queryKey: ['agent', namespace, name],
     queryFn: () => getAgent(namespace, name),
+    // A new agent is not ready at once.
+    refetchInterval: (q) => (q.state.data && !isReady(q.state.data) ? 4_000 : false),
   })
 }
 

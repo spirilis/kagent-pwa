@@ -133,9 +133,26 @@ func serve(cfgPath string, log *slog.Logger) error {
 
 	srv := &httpapi.Server{Version: version, Auth: auth, Proxy: proxy, Asserter: asserter,
 		Namespace: cfg.Namespace, CredentialProviders: cfg.CredentialProviders, TitlerAgent: cfg.Titler.Agent, Secrets: secrets, Authz: authz, Logger: log}
+	// The server's own calls to the controller: creating agents, and titling.
+	cc, ccErr := controller.New(cfg.Controller.URL, asserter)
+	if ccErr != nil {
+		if cfg.Titler.Agent != "" {
+			return fmt.Errorf("titler: %w", ccErr)
+		}
+		log.Warn("creating agents is off", "reason", ccErr)
+	} else {
+		defer cc.Close()
+		srv.Agents = func(u identity.User) (httpapi.AgentController, error) {
+			c, err := cc.As(u)
+			if err != nil {
+				return nil, err
+			}
+			return c, nil
+		}
+	}
 	var background []<-chan struct{} // what must finish before exit (the lease release)
 	if cfg.Titler.Agent != "" {
-		done, err := startTitler(ctx, cfg, asserter, kc, srv, log)
+		done, err := startTitler(ctx, cfg, cc, kc, srv, log)
 		if err != nil {
 			return err
 		}
@@ -174,11 +191,7 @@ func serve(cfgPath string, log *slog.Logger) error {
 
 // startTitler runs server-side chat titling: the service, and the Lease that picks the one replica doing it.
 // The returned channels close once the background work has stopped (the lease released) after ctx ends.
-func startTitler(ctx context.Context, cfg *config.Config, asserter *upstream.Asserter, kc *kube.Client, srv *httpapi.Server, log *slog.Logger) ([]<-chan struct{}, error) {
-	cc, err := controller.New(cfg.Controller.URL, asserter)
-	if err != nil {
-		return nil, fmt.Errorf("titler: %w", err)
-	}
+func startTitler(ctx context.Context, cfg *config.Config, cc *controller.Client, kc *kube.Client, srv *httpapi.Server, log *slog.Logger) ([]<-chan struct{}, error) {
 	t := cfg.Titler
 	svc := titler.New(titler.Options{
 		Agent:         controller.Ref{Namespace: cfg.Namespace, Name: t.Agent},
@@ -190,7 +203,7 @@ func startTitler(ctx context.Context, cfg *config.Config, asserter *upstream.Ass
 	srv.TitlerPollMs, srv.TitlerMaxOutstanding = t.PollIntervalMs, t.MaxQueuedPerUser
 
 	svcDone := make(chan struct{})
-	go func() { defer close(svcDone); defer cc.Close(); svc.Run(ctx) }()
+	go func() { defer close(svcDone); svc.Run(ctx) }()
 	done := []<-chan struct{}{svcDone}
 	switch {
 	case kc == nil:

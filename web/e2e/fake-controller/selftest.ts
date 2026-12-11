@@ -105,6 +105,26 @@ async function main(): Promise<void> {
   check((await client(ToolService).listToolServers({}, alice)).toolServers.length === 3, "ListToolServers");
   check((await client(EgressPolicyService).listEgressPolicies({ namespace: "kagent" }, alice)).egressPolicies.length === 3, "ListEgressPolicies(kagent)");
 
+  console.log("creating and deleting");
+  const object = (kind: string, name: string, spec: JsonObject) =>
+    ({ ref: { namespace: "kagent", name }, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind, value: { metadata: { name, namespace: "kagent" }, spec } } });
+  const tplSpec = { modelConfig: { name: "m" }, skills: [{ name: "s", source: { git: { url: "https://x", commit: "a".repeat(40) } } }] };
+  await client(AgentTemplateService).createAgentTemplate(object("AgentTemplate", "t1", tplSpec), alice);
+  await expectCode(client(AgentTemplateService).createAgentTemplate(object("AgentTemplate", "t1", tplSpec), alice), Code.AlreadyExists, "a template name already taken");
+  await expectCode(client(AgentTemplateService).createAgentTemplate(object("AgentTemplate", "t2", {}), alice), Code.InvalidArgument, "a template without a model");
+  await expectCode(client(AgentTemplateService).createAgentTemplate(object("AgentTemplate", "t2", { ...tplSpec, plugins: [{ source: { oci: "x:latest" }, skills: ["p"] }] }), alice), Code.InvalidArgument, "a plugin not pinned to a digest");
+  await expectCode(client(AgentTemplateService).createAgentTemplate(object("AgentTemplate", "t2", { ...tplSpec, plugins: [{ source: { oci: `x@sha256:${"a".repeat(64)}` }, skills: ["s"] }] }), alice), Code.InvalidArgument, "a skill named twice");
+  const agentSpec = { template: { ref: { name: "t1" } }, harnessRef: { name: "k8s-agent" } };
+  await client(AgentService).createAgent(object("Agent", "a1", agentSpec), alice);
+  await expectCode(client(AgentService).createAgent(object("Agent", "a1", agentSpec), alice), Code.AlreadyExists, "an agent name already taken");
+  await expectCode(client(AgentService).createAgent(object("Agent", "A2", agentSpec), alice), Code.InvalidArgument, "a bad agent name");
+  await expectCode(client(AgentService).createAgent(object("Agent", "a2", { ...agentSpec, harnessRef: {} }), alice), Code.InvalidArgument, "an agent without a harness");
+  await expectCode(client(AgentService).createAgent(object("Agent", "a2", { ...agentSpec, template: { ...agentSpec.template, inline: tplSpec } }), alice), Code.InvalidArgument, "both a template and an inline one");
+  await client(AgentService).deleteAgent({ ref: { namespace: "kagent", name: "a1" } }, alice);
+  await expectCode(client(AgentService).getAgent({ ref: { namespace: "kagent", name: "a1" } }, alice), Code.NotFound, "a deleted agent");
+  await client(AgentTemplateService).deleteAgentTemplate({ ref: { namespace: "kagent", name: "t1" } }, alice);
+  await expectCode(client(AgentTemplateService).getAgentTemplate({ ref: { namespace: "kagent", name: "t1" } }, alice), Code.NotFound, "a deleted template");
+
   console.log("session + streaming turn");
   const tenant = "kagent/k8s-agent";
   const session = (await client(SessionService).createSession({ agent: { namespace: "kagent", name: "k8s-agent" }, requestId: crypto.randomUUID(), name: "" }, alice)).session!;

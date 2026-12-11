@@ -24,7 +24,8 @@ const watch = (page) => {
   // The connection-banner checks cut the network off on purpose. The title routes answer 409 (underway), 429 and
   // 503 (ask again later) as part of their protocol, which Chromium logs as failed loads.
   const expected = /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/
-  const titleRoute = /\/api\/v1\/(chats\/[^/]+\/title|titles)(\?|$)/
+  // So does making an agent whose name is taken (409).
+  const titleRoute = /\/api\/v1\/(chats\/[^/]+\/title|titles|agents)(\?|$)/
   page.on('console', (m) => m.type() === 'error' && !expected.test(m.text())
     && !(/Failed to load resource/.test(m.text()) && titleRoute.test(m.location().url ?? '')) && errors.push(m.text()))
   page.on('pageerror', (e) => errors.push(String(e)))
@@ -535,27 +536,35 @@ try {
 
   await p.getByRole('link', { name: /^Back to/ }).click()
   await p.locator('.bottombar').waitFor()
-  const firstChat = await p.getByRole('list', { name: 'Chats' }).locator('li.swipe-row a').first().getAttribute('href')
+  const firstChat = await p.getByRole('list', { name: 'Chats' }).locator('li.menu-row a').first().getAttribute('href')
   check(startUrl.endsWith(firstChat), `the chat just used is first in the agent's list (${firstChat})`)
 
-  // Chat rows: swipe left reveals Delete (asks first); a tap elsewhere puts it away.
-  const chatRows = p.getByRole('list', { name: 'Chats' }).locator('li.swipe-row')
+  // Chat rows: ⋮ opens a menu with Delete (asks first); a tap elsewhere puts it away.
+  const chatRows = p.getByRole('list', { name: 'Chats' }).locator('li.menu-row')
   const nChats = await chatRows.count()
-  await swipeRowLeft(p, chatRows.first())
+  const firstDots = chatRows.first().getByRole('button', { name: /^Actions for/ })
   const firstDelete = chatRows.first().getByRole('button', { name: /^Delete chat/ })
+  check(!(await firstDelete.isVisible()), 'Delete is not on screen until the ⋮ is tapped')
+  await firstDots.click()
   await firstDelete.waitFor()
-  await p.waitForTimeout(250)
+  {
+    const [m, d] = [await chatRows.first().locator('.row-menu').boundingBox(), await firstDots.boundingBox()]
+    check(m.y >= d.y + d.height - 2 && m.y <= d.y + d.height + 24 && Math.abs(m.x + m.width - d.x - d.width) <= 24 && m.x >= 0,
+      "the menu hangs under its ⋮, inside the screen", () => JSON.stringify({ m, d }))
+  }
+  await fits(p, 'chat row menu')
   await shoot(p, 'phone-chat-row')
-  await p.locator('.topbar .page-pos').click()
+  await p.getByRole('button', { name: 'New chat' }).tap()
   await firstDelete.waitFor({ state: 'hidden' })
-  check(true, 'a chat-row swipe reveals Delete, and a tap elsewhere hides it')
+  await p.waitForTimeout(700)
+  check(p.url().endsWith('/chats/kagent/k8s-agent'), 'a tap elsewhere puts the menu away, and does nothing else (no new chat)')
   // Delete the chat made above (first now: it was used last), not a seeded one the schedule steps open.
-  await swipeRowLeft(p, chatRows.first())
+  await firstDots.click()
   await firstDelete.waitFor()
   p.once('dialog', (d) => d.accept())
   await firstDelete.click()
   await toast(p, 'Chat deleted')
-  await p.waitForFunction((n) => document.querySelectorAll('[aria-label="Chats"] li.swipe-row').length === n - 1, nChats)
+  await p.waitForFunction((n) => document.querySelectorAll('[aria-label="Chats"] li.menu-row').length === n - 1, nChats)
   check(true, 'Delete (confirmed) removes the chat')
 
   // Schedules: the pause switch saves on change, Run now, the prompt saves on blur.
@@ -879,6 +888,162 @@ try {
   p.off('request', sniff)
   check(leaks.length === 0, `the typed value never goes to the controller${leaks.length ? ': ' + leaks.join(', ') : ''}`)
 
+  // ---------- + New: an agent template, an agent from it with a new egress policy, then an agent of its own ----------
+  const kubeGet = async (path) => (await fetch(FAKE + path)).json()
+  const policySpec = async (n) => JSON.stringify((await kubeGet(`/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/${n}`)).spec ?? null)
+  // What the browser sends, to check the objects themselves.
+  const created = []
+  p.on('request', (r) => {
+    if (r.method() === 'POST' && r.url().endsWith('/api/v1/agents')) created.push(r.postDataJSON())
+  })
+  await tab(p, 'Chats')
+  await p.getByRole('heading', { name: 'Chats', exact: true }).waitFor() // the policy page has an Agents list too
+  const agentList = p.getByRole('list', { name: 'Agents' })
+  await agentList.getByText('k8s-agent', { exact: true }).waitFor()
+  check((await agentList.locator('li').last().innerText()).trim() === 'New', '+ New is the last row under Agents', () => 'see phone-chats.png')
+  const askNew = p.getByRole('dialog', { name: 'What would you like to make?' })
+  await agentList.getByRole('button', { name: 'New' }).click()
+  await askNew.waitFor()
+  await fits(p, 'new: agent or template')
+  await shoot(p, 'phone-new')
+  await p.keyboard.press('Escape')
+  await askNew.waitFor({ state: 'hidden' })
+  await agentList.getByRole('button', { name: 'New' }).click()
+  await askNew.getByRole('button', { name: /^Agent template/ }).click()
+  await p.getByRole('heading', { name: 'New agent template' }).waitFor()
+  await p.getByLabel('Model').locator('option[value="default-model-config"]').waitFor({ state: 'attached' })
+  check(await p.getByLabel('Model').inputValue() === 'default-model-config' && await p.getByLabel('Model').locator('option').count() === 2,
+    "a template starts on kagent's default model, and offers only this namespace's")
+  await p.getByRole('button', { name: 'Create agent template' }).click()
+  await p.getByText('Enter a name.').waitFor()
+  check(true, 'a template without a name is not sent, and says why')
+  await p.getByLabel('Name', { exact: true }).fill('smoke-template')
+  await p.getByLabel('Description').fill('Made by the smoke test.')
+  await p.getByLabel('System prompt').fill('You test things.')
+  await p.getByRole('switch', { name: 'grafana-mcp: not attached' }).click()
+  await p.getByRole('group', { name: 'grafana-mcp tools' }).getByRole('button', { name: 'grafana_query' }).click()
+  check(await p.locator('form a').count() === 0 && await p.getByLabel('System prompt').inputValue() === 'You test things.',
+    'attaching a server in the form saves nothing yet, and nothing in it links away')
+  await p.getByRole('button', { name: 'Add skill' }).click()
+  const skill = p.getByRole('group', { name: /^Skill / })
+  await skill.getByLabel('Skill name').fill('release-notes')
+  await skill.getByLabel('Repository').fill('https://github.com/example/skills')
+  await skill.getByLabel('Commit (full ID)').fill('main')
+  await p.getByRole('button', { name: 'Create agent template' }).click()
+  await skill.getByText('Enter the full commit ID').waitFor()
+  check(true, 'a skill at a branch is refused: kagent wants a full commit ID')
+  await skill.getByLabel('Commit (full ID)').fill('0123456789abcdef0123456789abcdef01234567')
+  await skill.getByLabel(/^Folder of the skill/).fill('skills/release-notes')
+  await p.getByRole('button', { name: 'Add plugin' }).click()
+  const plugin = p.getByRole('group', { name: 'Plugin', exact: true })
+  await plugin.getByRole('button', { name: 'OCI image' }).click()
+  await plugin.getByLabel('Image and digest').fill(`registry.example.com/plugins/office@sha256:${'ab'.repeat(32)}`)
+  await p.getByRole('button', { name: 'Create agent template' }).click()
+  await plugin.getByText('Name at least one of its skills').waitFor()
+  await plugin.getByLabel('Skills to turn on').fill('pdf, release-notes')
+  await plugin.getByText('release-notes is listed twice.').waitFor()
+  check(true, "a plugin's skill may not share a skill's name")
+  await plugin.getByLabel('Skills to turn on').fill('pdf, spreadsheets')
+  await fits(p, 'new agent template')
+  await shoot(p, 'phone-template-new', { fullPage: true })
+  await p.getByRole('button', { name: 'Create agent template' }).click()
+  const askAgent = p.getByRole('dialog', { name: 'smoke-template is ready' })
+  await askAgent.waitFor()
+  await shoot(p, 'phone-template-created')
+  await askAgent.getByRole('button', { name: /^Create an agent/ }).click()
+  await p.getByRole('heading', { name: 'New agent', exact: true }).waitFor()
+  await p.waitForFunction(() => document.querySelector('#agent-template')?.value === 'smoke-template', null, { timeout: 5000 })
+  check(await p.getByLabel('Harness').inputValue() === 'k8s-agent', 'after a template, Create an agent opens the form with it chosen, and the only harness')
+  check(await p.getByLabel('System prompt').count() === 0, 'an agent from a template does not ask for a prompt')
+  // The agent is named like an existing policy, and the new policy is left without a name: the server picks one.
+  await p.getByLabel('Name', { exact: true }).fill('github-api')
+  await p.getByRole('button', { name: 'internal-tools' }).click()
+  await p.getByRole('button', { name: '+ New policy' }).click()
+  const newPol = p.getByRole('group', { name: 'New egress policy' })
+  await newPol.getByLabel('Origin').fill('https://api.smoke.example.com')
+  await newPol.getByRole('button', { name: 'Add credential rule' }).click()
+  await newPol.getByLabel('Header').fill('Authorization')
+  await p.getByRole('button', { name: 'Create agent' }).click()
+  await newPol.getByText('Enter the value.').waitFor()
+  await newPol.getByLabel('Value', { exact: true }).fill('typed-with-agent')
+  await fits(p, 'new agent')
+  await shoot(p, 'phone-agent-new', { fullPage: true })
+  await p.getByRole('button', { name: 'Create agent' }).click()
+  await toast(p, 'Agent created, with egress policy github-api-1')
+  await p.getByRole('heading', { name: 'github-api', exact: true }).waitFor()
+  check(p.url().endsWith('/ui/chats/kagent/github-api'), 'a new agent opens its chats')
+  await p.getByText('This agent is not ready yet.').waitFor()
+  await p.getByText('This agent is not ready yet.').waitFor({ state: 'detached', timeout: 10000 })
+  check(true, 'a new agent shows as not ready, then ready, without a reload')
+  {
+    const [spec, secrets] = [await policySpec('github-api-1'), await kubeGet('/fake/secrets')]
+    const s = secrets.find((x) => x.metadata.name === 'github-api-1-userui-manual')
+    const KEY = 'api.smoke.example.com.authorization'
+    check(((ref) => ref?.name === 'github-api-1-userui-manual' && ref.key === KEY)(JSON.parse(spec).destinations[0].rules[0].secretKeyRef) && !spec.includes('typed-with-agent') && s?.data?.[KEY] === 'typed-with-agent',
+      'a policy left unnamed, with the name taken, becomes <agent>-1; its typed-in value is in its own Secret', () => `${spec} ${JSON.stringify(secrets.map((x) => x.metadata.name))}`)
+    check(JSON.stringify(created.at(-1).spec) === JSON.stringify({ template: { ref: { name: 'smoke-template' } }, harnessRef: { name: 'k8s-agent' }, egressPolicyRefs: [{ name: 'internal-tools' }] })
+      && created.at(-1).egressPolicy.name === '', 'the browser sends no policy name of its own', () => JSON.stringify(created.at(-1)))
+  }
+  await p.getByRole('heading', { name: 'github-api', exact: true }).getByRole('button').click()
+  const newCard = p.getByRole('dialog', { name: 'github-api' })
+  await newCard.getByRole('region', { name: 'From template smoke-template' }).getByText('release-notes').first().waitFor()
+  const newCardText = await newCard.innerText()
+  check(['internal-tools', 'github-api-1', 'grafana_query', 'pdf, spreadsheets', 'default-model-config'].every((t) => newCardText.includes(t)),
+    "the new agent's card shows its policies and its template's tools, skills and plugins", () => newCardText)
+  await p.keyboard.press('Escape')
+
+  // An agent of its own (no template): a taken name is an error, the draft stays.
+  await p.goto(BASE + '/ui/chats/new-agent')
+  await p.getByRole('heading', { name: 'New agent', exact: true }).waitFor()
+  await p.getByLabel('Template').locator('option[value="smoke-template"]').waitFor({ state: 'attached' })
+  await p.getByRole('button', { name: 'Create agent' }).click()
+  await p.getByText('Choose a template, or None.').waitFor()
+  await p.getByLabel('Template').selectOption({ label: 'None: set it up here' })
+  await p.getByLabel('System prompt').fill('You stand alone.')
+  await p.getByLabel('Model').selectOption('another-model-config')
+  await p.getByLabel('Name', { exact: true }).fill('k8s-agent')
+  await p.getByRole('button', { name: '+ New policy' }).click()
+  await p.getByLabel("New policy's name (optional)").fill('smoke-own')
+  await p.getByLabel('Origin').fill('https://own.example.com')
+  await p.getByRole('button', { name: 'Create agent' }).click()
+  await toast(p, 'an agent named k8s-agent already exists')
+  check(await policySpec('smoke-own') === 'null' && await p.getByLabel('System prompt').inputValue() === 'You stand alone.', 'a taken agent name makes nothing, and keeps the form')
+  await p.getByLabel('Name', { exact: true }).fill('smoke-own-agent')
+  await fits(p, 'new agent, no template')
+  await shoot(p, 'phone-agent-new-own', { fullPage: true })
+  await p.getByRole('button', { name: 'Create agent' }).click()
+  await p.getByRole('heading', { name: 'smoke-own-agent', exact: true }).waitFor()
+  check(await policySpec('smoke-own') === '{"destinations":[{"origin":"https://own.example.com"}]}', 'an agent of its own is made with a policy of the name typed')
+  check(JSON.stringify(created.at(-1).spec.template) === '{"inline":{"modelConfig":{"name":"another-model-config"},"systemPrompt":"You stand alone."}}',
+    'what was set up in the form is its inline template', () => JSON.stringify(created.at(-1).spec))
+
+  // Deleting: an agent from Chats, a template from Tools, each asking first.
+  const confirmed = async (act) => {
+    let asked = ''
+    p.once('dialog', (d) => { asked = d.message(); void d.accept() })
+    await act()
+    return asked
+  }
+  await tab(p, 'Chats')
+  await agentList.getByText('smoke-own-agent', { exact: true }).waitFor()
+  await agentList.getByRole('button', { name: 'Actions for k8s-agent', exact: true }).click()
+  p.once('dialog', (d) => { created.asked = d.message(); void d.dismiss() })
+  await agentList.getByRole('button', { name: 'Delete agent k8s-agent', exact: true }).click()
+  check(created.asked.includes(MORNING) && await agentList.getByText('k8s-agent', { exact: true }).isVisible(), 'deleting an agent names the schedules that use it, and Cancel keeps it', () => created.asked)
+  await agentList.getByRole('button', { name: 'Actions for smoke-own-agent' }).click()
+  await shoot(p, 'phone-agent-menu')
+  const askedAgent = await confirmed(() => agentList.getByRole('button', { name: 'Delete agent smoke-own-agent' }).click())
+  await toast(p, 'Agent deleted')
+  await agentList.getByText('smoke-own-agent', { exact: true }).waitFor({ state: 'detached' })
+  check(askedAgent.includes('chats and egress policies stay'), 'Delete removes the agent, after saying what stays', () => askedAgent)
+  await tab(p, 'Tools')
+  const tplList = p.getByRole('list', { name: 'Agent templates' })
+  await tplList.getByRole('button', { name: 'Actions for smoke-template' }).click()
+  const askedTpl = await confirmed(() => tplList.getByRole('button', { name: 'Delete agent template smoke-template' }).click())
+  await toast(p, 'Agent template deleted')
+  await tplList.getByText('smoke-template', { exact: true }).waitFor({ state: 'detached' })
+  check(askedTpl.includes('Still used by github-api:'), 'Delete removes the template, after naming the agents that use it', () => askedTpl)
+
   await tab(p, 'Me')
   await p.getByText('auth.kagent.dev').first().waitFor()
   check(await p.getByText(`local:${USER}`).count() > 0, 'Me shows the auth.kagent.dev User')
@@ -974,6 +1139,17 @@ try {
     if (w === 1440) {
       check(await l.getByRole('button', { name: `Run ${MORNING} now` }).isVisible(), '1440px shows a row\'s actions without a swipe')
       await shoot(l, `laptop-${w}`)
+      await l.goto(BASE + '/ui/chats')
+      const dots = l.getByRole('list', { name: 'Recent chats' }).getByRole('button', { name: /^Actions for/ })
+      await dots.first().click()
+      await l.getByRole('button', { name: /^Delete chat/ }).first().waitFor()
+      check(await l.locator('.row-menu:popover-open').count() === 1, '1440px chats keep Delete behind the ⋮ too')
+      await fits(l, `${w}px chats`)
+      await shoot(l, `laptop-${w}-chats`)
+      await l.goto(BASE + '/ui/chats/new-agent')
+      await l.getByLabel('Template').selectOption({ label: 'None: set it up here' })
+      await fits(l, `${w}px new agent`)
+      await l.screenshot({ path: `${SHOTS}/laptop-${w}-agent-new.png`, fullPage: true })
     } else await l.screenshot({ path: `${SHOTS}/laptop-${w}.png` })
     await ctx.close()
   }

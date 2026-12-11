@@ -635,3 +635,15 @@ background; rotate at 10 turns, keep 1 retired; PodMonitor; proxy refuses ListSe
   binary on the chart's rendered config (200 signed in, 401 signed out, not in info), screenshot read.
 - Found, not changed: README's `kagent-pwa serve --config …` ignores `--config` (flag parsing stops at `serve`); the
   chart uses KAGENT_PWA_CONFIG, so it is unaffected.
+
+## Round 21 — create and delete agents and templates; ⋮ menus (2026-12-11), 0.1.21
+- [x] Server: `POST /api/v1/agents` (agent + optional inline egress policy; a blank policy name becomes the
+  agent's, then -1, -2…, resolved by the server by trying to create it), rollback, Go tests.
+- [x] Proxy: CreateAgentTemplate, DeleteAgent, DeleteAgentTemplate, ListHarnesses.
+- [x] Forms: + New on Chats, agent and template forms (model, prompt, MCP servers, skills, plugins, egress).
+- [x] ⋮ on chats (replaces swipe-to-delete), agents, and templates on Tools.
+- [x] Fake controller, smoke, README, dry-run on linode, one review, commit + deploy (no git push).
+
+Review: one round of fixes. Undoing a policy now waits out kagent's cache; a policy whose creation had no clear
+answer is named in the error; S3 keys must be archives; a tap outside an open menu only closes it. Go tests, the
+fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: no test agents were made there.

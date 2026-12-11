@@ -20,6 +20,7 @@ import (
 type kubeFake struct {
 	mu      sync.Mutex
 	secrets map[string]json.RawMessage
+	policy  string // one more EgressPolicy that exists
 }
 
 func (k *kubeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -27,7 +28,8 @@ func (k *kubeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer k.mu.Unlock()
 	const secrets = "/api/v1/namespaces/kagent/secrets"
 	switch {
-	case r.URL.Path == "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/github-api":
+	case r.URL.Path == "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/github-api",
+		k.policy != "" && r.URL.Path == "/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/"+k.policy:
 		_, _ = io.WriteString(w, `{"metadata":{"name":"github-api","uid":"uid-9"}}`)
 	case r.Method == http.MethodPost && r.URL.Path == secrets:
 		b, _ := io.ReadAll(r.Body)

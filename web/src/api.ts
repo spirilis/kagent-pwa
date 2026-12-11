@@ -4,6 +4,7 @@
 import { Code, ConnectError } from '@connectrpc/connect'
 import { useQuery } from '@tanstack/react-query'
 import { authorizedFetch } from './auth'
+import type { AgentSpec, EgressDestination } from './kagentApi'
 import { watched } from './net'
 
 export interface Problem {
@@ -73,6 +74,25 @@ export interface EgressSecretState {
   keys: string[]
 }
 
+/** What POST /api/v1/agents takes: the agent, and an egress policy to make and attach with it. */
+export interface NewAgent {
+  name: string
+  spec: AgentSpec
+  egressPolicy?: {
+    /** Blank: the server names it after the agent. */
+    name: string
+    /** A typed-in credential's secretKeyRef has only a key: the server adds the policy's own Secret. */
+    destinations: EgressDestination[]
+    values: Record<string, string>
+  }
+}
+
+export interface CreatedAgent {
+  namespace: string
+  name: string
+  egressPolicy?: string
+}
+
 /** auth.kagent.dev/User: who the server says you are. */
 export interface User {
   apiGroup: 'auth.kagent.dev'
@@ -129,6 +149,7 @@ export async function getInfo(): Promise<Info> {
 export const api = {
   whoami: () => call<WhoAmI>('GET', '/api/v1/whoami'),
   egressSecret: (policy: string) => call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`),
+  createAgent: (agent: NewAgent) => call<CreatedAgent>('POST', '/api/v1/agents', agent),
   credentialProviders: () => call<{ names: string[] }>('GET', '/api/v1/credential-providers'),
   /** keys: every key the policy's typed-in rules use (others are removed); values: only new or changed ones. */
   putEgressSecret: (policy: string, keys: string[], values: Record<string, string>) =>

@@ -1,30 +1,22 @@
-// One agent's chats: "New chat" is the first row, then the chats (swipe one left to delete it). Swipe the page
-// itself (anywhere but a chat row) left/right for the next/previous agent, in the order Chats lists them.
-import { useQuery } from '@tanstack/react-query'
+// One agent's chats: "New chat" is the first row, then the chats (⋮ deletes one). Swipe the page
+// left/right for the next/previous agent, in the order Chats lists them.
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText } from '../../api'
-import { Chevron, Plus, StatusDot } from '../../components/Icons'
+import { Plus, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
-import { SwipeRow } from '../../components/SwipeRow'
+import { RowMenu } from '../../components/RowMenu'
 import { Pager, PagerPos, neighbours } from '../../components/Pager'
-import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { RuntimeState } from '../../gen/kagent/api/v1/runtime_pb'
 import { SessionService } from '../../gen/kagent/api/v1/sessions_pb'
 import { useWrite } from '../../hooks'
-import { isReady, newRequestId, relTime, unwrap, type AgentCR } from '../../kagentApi'
+import { isReady, newRequestId, relTime } from '../../kagentApi'
 import { rpc } from '../../rpc'
+import { useAgent } from '../tools/tools'
 import { AgentDetails } from './AgentDetails'
 import { agentDescription, useAgents } from './AgentsPage'
-import { DeleteChatButton, useAgentSessions } from './sessions'
+import { DeleteChatItem, useAgentSessions } from './sessions'
 import { useBackfillTitles } from './titler'
-
-export function useAgent(namespace: string, name: string) {
-  return useQuery({
-    queryKey: ['agent', namespace, name],
-    queryFn: async () => unwrap<AgentCR>((await rpc(AgentService).getAgent({ ref: { namespace, name } })).agent?.resource),
-  })
-}
 
 export function AgentChatsPage() {
   const { ns = '', agent = '' } = useParams()
@@ -45,7 +37,7 @@ export function AgentChatsPage() {
       <TopBar back="/chats" backLabel="Chats">
         <PagerPos sib={sib} what="Agent" />
       </TopBar>
-      <Pager sib={sib} to={(id) => `/chats/${ns}/${id}`} ignore=".swipe-row, button:not(.title-tap), input, textarea, select">
+      <Pager sib={sib} to={(id) => `/chats/${ns}/${id}`} ignore="button:not(.title-tap), input, textarea, select">
       <section className="hero">
         <h1 className="title">
           <button type="button" className="title-tap" onClick={() => a.data && setDetails(`${ns}/${agent}`)}>{agent}</button>
@@ -65,16 +57,16 @@ export function AgentChatsPage() {
             </button>
           </li>
           {sessions.data?.map((s) => (
-            <SwipeRow key={s.id} id={`chat-${s.id}`} actions={<DeleteChatButton id={s.id} name={s.name} />}>
+            <li key={s.id} className="menu-row">
               <Link className="row" to={`/chats/${ns}/${agent}/${s.id}`} draggable={false}>
                 {s.state === RuntimeState.FAILED && <StatusDot tone="bad" label="Failed" />}
                 <div className="row-body">
                   <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
                   <span className="row-meta">{relTime(new Date(s.lastActive))}</span>
                 </div>
-                <Chevron />
               </Link>
-            </SwipeRow>
+              <RowMenu label={s.name || 'Untitled chat'}><DeleteChatItem id={s.id} name={s.name} /></RowMenu>
+            </li>
           ))}
         </ul>
         {sessions.error && <p className="error">{errorText(sessions.error)}</p>}

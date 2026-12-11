@@ -1,5 +1,5 @@
 // Package controller is the server's own gRPC client to the kagent controller, for work the server does itself
-// (chat titles). The browser's calls go through grpcproxy instead.
+// (chat titles, creating agents). The browser's calls go through grpcproxy instead.
 //
 // Every call is made as one user: kagent keeps sessions, turns and names per owner, so a client is bound to a
 // user (As) and asserts them on each call with upstream.Asserter. There is no ambient identity: in insecure mode
@@ -34,6 +34,8 @@ const A2AVersion = "1.0"
 type Client struct {
 	conn     *grpc.ClientConn
 	sessions apiv1.SessionServiceClient
+	agents   apiv1.AgentServiceClient
+	policies apiv1.EgressPolicyServiceClient
 	a2a      a2apb.A2AServiceClient
 	assert   *upstream.Asserter
 }
@@ -46,14 +48,15 @@ func New(target string, assert *upstream.Asserter) (*Client, error) {
 		return nil, fmt.Errorf("controller: url must be http(s)://host:port, not %q", target)
 	}
 	if u.Scheme == "https" {
-		return nil, fmt.Errorf("controller: the titler needs a plain-text controller URL (got %q)", target)
+		return nil, fmt.Errorf("controller: the server's own calls need a plain-text controller URL (got %q)", target)
 	}
 	conn, err := grpc.NewClient(u.Host, grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(16<<20)))
 	if err != nil {
 		return nil, err
 	}
-	return &Client{conn: conn, sessions: apiv1.NewSessionServiceClient(conn), a2a: a2apb.NewA2AServiceClient(conn), assert: assert}, nil
+	return &Client{conn: conn, sessions: apiv1.NewSessionServiceClient(conn),
+		agents: apiv1.NewAgentServiceClient(conn), policies: apiv1.NewEgressPolicyServiceClient(conn), a2a: a2apb.NewA2AServiceClient(conn), assert: assert}, nil
 }
 
 // Close closes the connection.

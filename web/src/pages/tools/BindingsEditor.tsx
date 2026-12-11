@@ -1,7 +1,8 @@
 // The tools a template or an inline agent binds: one card per RemoteMCPServer in its namespace, with a switch
 // that attaches it, tool chips that narrow it (none picked = every tool) and a Require approval switch. Each
 // change saves at once; the wanted state is held until the server agrees. Bindings this screen does not edit
-// (subagents, servers in other namespaces, other kinds) are left untouched and listed at the end.
+// (subagents, servers in other namespaces, other kinds) are left untouched and listed at the end. The forms for a
+// new template or agent use it too, on their draft.
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { errorText } from '../../api'
@@ -16,7 +17,9 @@ export interface BindingsTarget {
   namespace: string
   tools: ToolBinding[] | undefined
   /** Writes the new tool list (on a fresh copy of the resource). */
-  save: (next: (tools: ToolBinding[] | undefined) => ToolBinding[]) => Promise<void>
+  save?: (next: (tools: ToolBinding[] | undefined) => ToolBinding[]) => Promise<void>
+  /** Instead of `save`, in a form that is saved as a whole: changes the draft's tools. */
+  edit?: (next: (tools: ToolBinding[]) => ToolBinding[]) => void
 }
 
 export function BindingsEditor({ target }: { target: BindingsTarget }) {
@@ -25,11 +28,11 @@ export function BindingsEditor({ target }: { target: BindingsTarget }) {
   const others = (target.tools ?? []).filter((b) => !mine.some((s) => bindsServer(b, target.namespace, splitRef(s.ref))))
   return (
     <>
-      <section className="section">
-        <p className="eyebrow">MCP servers in {target.namespace}</p>
+      <section className={target.edit ? 'field' : 'section'}>
+        {target.edit ? <span className="label">MCP servers</span> : <p className="eyebrow">MCP servers in {target.namespace}</p>}
         {servers.error && <p className="error">{errorText(servers.error)}</p>}
         {servers.data && mine.length === 0 && (
-          <p className="hint">No MCP servers in this namespace. <Link className="ul" to="/tools/servers/new">Add one</Link>.</p>
+          <p className="hint">No MCP servers in this namespace.{!target.edit && <> <Link className="ul" to="/tools/servers/new">Add one</Link>.</>}</p>
         )}
         <ul className="list" aria-label="MCP servers">
           {mine.map((s) => <BindingCard key={s.ref} server={s} target={target} />)}
@@ -71,8 +74,9 @@ function BindingCard({ server, target }: { server: ToolServer; target: BindingsT
   useEffect(() => {
     if (want !== undefined && same(want, saved)) setWant(undefined)
   }, [want, savedKey])
-  const save = useWrite((next: BindingState | null) => target.save((tools) => withBinding(tools, target.namespace, ref, next)))
+  const save = useWrite((next: BindingState | null) => target.save!((tools) => withBinding(tools, target.namespace, ref, next)))
   const set = (next: BindingState | null, done: string) => {
+    if (target.edit) return target.edit((tools) => withBinding(tools, target.namespace, ref, next))
     setWant(next)
     save.mutate(next, {
       onSuccess: () => toast(done),
@@ -88,14 +92,16 @@ function BindingCard({ server, target }: { server: ToolServer; target: BindingsT
   const names = [...discovered, ...(shown?.tools ?? []).filter((t) => !discovered.includes(t))]
   const summary = !shown ? `${discovered.length} tools`
     : shown.tools.length ? `${shown.tools.length} of ${discovered.length} tools` : `all ${discovered.length} tools`
+  const about = <>
+    <span className="row-name te-wrap">{ref.name}</span>
+    <span className="row-meta one-line">{summary}{shown?.requireApproval ? ' · approval' : ''}</span>
+  </>
 
   return (
     <li className="te-bind">
       <div className="te-bind-head">
-        <Link className="row-body" to={`/tools/servers/${ref.namespace}/${ref.name}`}>
-          <span className="row-name te-wrap">{ref.name}</span>
-          <span className="row-meta one-line">{summary}{shown?.requireApproval ? ' · approval' : ''}</span>
-        </Link>
+        {target.edit ? <div className="row-body">{about}</div>
+          : <Link className="row-body" to={`/tools/servers/${ref.namespace}/${ref.name}`}>{about}</Link>}
         <label className="switch-wrap">
           <input type="checkbox" role="switch" className="switch" checked={!!shown}
             aria-label={`${ref.name}: ${shown ? 'attached' : 'not attached'}`}
