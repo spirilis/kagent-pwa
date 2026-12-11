@@ -5,10 +5,10 @@
 // or a schedule's runs (?schedule=).
 // A message sent while the agent is still working waits in a queue (a dashed bubble, kept in this browser) and
 // goes when the turn ends; "Send now" stops the running turn and sends it at once.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText } from '../../api'
-import { Back, Check, Cross, Mic, Send, Stop, ToolIcon } from '../../components/Icons'
+import { Back, Check, Cross, Down, Mic, Send, Stop, ToolIcon } from '../../components/Icons'
 import { Markdown } from '../../components/Markdown'
 import { useShell } from '../../components/Layout'
 import { reducedMotion, useSwipe } from '../../components/useSwipe'
@@ -147,8 +147,9 @@ function ChatView() {
   })
 
   // Keep the newest words in view as they stream, unless the user has scrolled up to read: then the page stays
-  // where they put it until they scroll back to the bottom (or send a message).
-  const following = useFollowBottom()
+  // where they put it until they scroll back to the bottom (or send a message), and a ↓ button over the composer
+  // says more has arrived below.
+  const { following, behind, setBehind, jump } = useFollowBottom(end)
   const last = conv.messages.at(-1)
   const lastLen = last ? JSON.stringify(last.parts).length : 0
   const lastRole = last?.role
@@ -158,7 +159,8 @@ function ChatView() {
     if (count > seenCount.current && lastRole === 'user') following.current = true
     seenCount.current = count
     if (following.current) end.current?.scrollIntoView({ block: 'end' })
-  }, [count, lastLen, lastRole, conv.pendingQuestion, queue.items.length, following])
+    else setBehind(true)
+  }, [count, lastLen, lastRole, conv.pendingQuestion, queue.items.length, following, setBehind])
 
   // A phone that slept dropped the stream; when it wakes, read what happened meanwhile.
   const { refreshTranscript } = conv
@@ -314,7 +316,7 @@ function ChatView() {
         )}
         <div ref={end} className="chat-end" />
       </div>
-      <Composer busy={working} onSend={submit} onStop={stop}
+      <Composer busy={working} onSend={submit} onStop={stop} onJump={behind ? jump : undefined}
         waiting={!!conv.pendingQuestion && conv.pendingQuestion.kind !== 'unknown'} />
     </div>
   )
@@ -482,11 +484,13 @@ function AskUser({ q, busy, onAnswer }: { q: Extract<PendingRequest, { kind: 'as
   )
 }
 
-function Composer({ busy, waiting, onSend, onStop }: {
+function Composer({ busy, waiting, onSend, onStop, onJump }: {
   busy: boolean
   waiting: boolean
   onSend: (text: string) => Promise<void>
   onStop: () => Promise<void>
+  /** Set while the reader has scrolled up and more has arrived below: shows the ↓ button. */
+  onJump?: () => void
 }) {
   // While the agent works, typed text queues (the send button says so); with nothing typed the button stops.
   const [text, setText] = useState('')
@@ -523,6 +527,7 @@ function Composer({ busy, waiting, onSend, onStop }: {
   }
   return (
     <form ref={form} className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
+      {onJump && <button type="button" className="jump-down" aria-label="More below: jump to the newest" onClick={onJump}><Down /></button>}
       {dictation.error && <p className="error composer-error">{dictation.error}</p>}
       <div className="composer-row">
         {dictation.supported && (
@@ -610,8 +615,15 @@ const BOTTOM_SLACK = 32
  * Whether the transcript follows new text. A scroll, swipe or wheel upward stops it at once (so the next streamed
  * token can't pull the page back down); reaching the bottom again, by any means, resumes it.
  */
-function useFollowBottom() {
+function useFollowBottom(end: RefObject<HTMLElement | null>) {
   const following = useRef(true)
+  // Not following, and the transcript has grown since: the ↓ button shows.
+  const [behind, setBehind] = useState(false)
+  const jump = useCallback(() => {
+    following.current = true
+    setBehind(false)
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [end])
   useEffect(() => {
     const doc = document.documentElement
     const atBottom = () => doc.scrollHeight - (window.scrollY + window.innerHeight) <= BOTTOM_SLACK
@@ -619,7 +631,10 @@ function useFollowBottom() {
     let touch: { x: number; y: number } | undefined
     const onScroll = () => {
       const y = window.scrollY
-      if (atBottom()) following.current = true
+      if (atBottom()) {
+        following.current = true
+        setBehind(false)
+      }
       // Upward, and not merely the browser clamping after the content shrank.
       else if (y < lastY - 2) following.current = false
       lastY = y
@@ -654,6 +669,6 @@ function useFollowBottom() {
       window.removeEventListener('keydown', onKey)
     }
   }, [])
-  return following
+  return { following, behind, setBehind, jump }
 }
 

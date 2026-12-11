@@ -371,17 +371,39 @@ try {
   await p.locator('.bubble-agent').last().getByText('Paragraph 8:').waitFor({ timeout: 10000 })
   const g1 = await gap()
   check(g1 <= 32, 'a long answer keeps its newest words in view as it streams', () => `gap ${g1}`)
-  await touchDrag(p, { x: 200, y: 250 }, { x: 200, y: 650 })
+  // A slow drag, then wait for any fling to stop: momentum is the browser's, not the app's.
+  const settle = () => p.waitForFunction(() => new Promise((ok) => {
+    const y = window.scrollY
+    setTimeout(() => ok(window.scrollY === y), 250)
+  }), null, { timeout: 5000 })
+  await touchDrag(p, { x: 200, y: 250 }, { x: 200, y: 650 }, 40)
+  await settle()
   const readAt = await p.evaluate(() => window.scrollY)
+  await p.waitForTimeout(1200)
   await p.waitForTimeout(1200)
   const stillAt = await p.evaluate(() => window.scrollY)
   const g2 = await gap()
   check(await p.getByRole('button', { name: 'Stop' }).isVisible() && Math.abs(stillAt - readAt) < 4 && g2 > 100,
     'scrolled up mid-stream, the page stays put while words keep coming', () => `${readAt} -> ${stillAt}, gap ${g2}`)
+  const jumpBtn = p.getByRole('button', { name: 'More below: jump to the newest' })
+  await jumpBtn.waitFor()
+  const jb = await jumpBtn.boundingBox(), cb = await p.locator('.composer').boundingBox()
+  check(jb && cb && jb.y + jb.height <= cb.y && Math.abs(jb.x + jb.width / 2 - (cb.x + cb.width / 2)) < 2,
+    'more arriving below shows a ↓ button, centred just above the composer', () => JSON.stringify([jb, cb]))
+  await shoot(p, 'phone-chat-jump')
+  await jumpBtn.tap()
+  await p.waitForTimeout(800)
+  const gj = await gap()
+  check(await p.getByRole('button', { name: 'Stop' }).isVisible() && gj <= 32 && !(await jumpBtn.isVisible()),
+    'tapping ↓ goes to the bottom, hides it, and follows the stream again', () => `gap ${gj}`)
+  await touchDrag(p, { x: 200, y: 250 }, { x: 200, y: 650 }, 40)
+  await settle()
+  await jumpBtn.waitFor({ timeout: 3000 })
   await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await p.waitForTimeout(800)
   const g3 = await gap()
-  check(await p.getByRole('button', { name: 'Stop' }).isVisible() && g3 <= 32, 'scrolled back to the bottom, it follows the stream again', () => `gap ${g3}`)
+  check(await p.getByRole('button', { name: 'Stop' }).isVisible() && g3 <= 32 && !(await jumpBtn.isVisible()),
+    'scrolled back to the bottom by hand, ↓ goes and it follows the stream again', () => `gap ${g3}`)
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 20000 })
   const g4 = await gap()
   check(g4 <= 32, 'and ends at the bottom', () => `gap ${g4}`)

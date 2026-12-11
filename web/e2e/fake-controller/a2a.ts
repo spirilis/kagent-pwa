@@ -145,12 +145,12 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
     };
   }
   if (/\bwrite at length\b/i.test(prompt)) {
-    // A long answer streamed over ~8 s: taller than a phone screen, so a test can scroll up while it grows.
+    // A long answer streamed over ~13 s: taller than a phone screen, so a test can scroll up while it grows.
     return {
       tool: "k8s_get_pods", args: { namespace: "default" },
       result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
       answer: Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: the web pod is Running, and here is more about it so the answer runs long.`).join("\n\n"),
-      pieces: 100,
+      pieces: 160,
     };
   }
   if (/\btake your time\b/i.test(prompt)) {

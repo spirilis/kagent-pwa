@@ -672,3 +672,13 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
 - Verified: `make ui-test` all passed, including: follows while streaming; a touch drag up mid-stream stays put
   for 1.2 s while words arrive; back at the bottom it follows again and ends there.
 
+## Round 24 — ↓ button while scrolled up (2026-12-11), 0.1.24
+- [x] Scrolled up while more arrives: a round ↓ button, centred just above the composer (inside it, so it stays
+  over the chat column on a laptop and above the keyboard). Tap: to the bottom at once, following again. It goes
+  when the reader reaches the bottom by hand too.
+- [x] Fake: "write at length" now streams in 160 pieces (~13 s).
+- Test lesson: a quick CDP touch drag flings; momentum is the browser's. Drag slowly and wait for scrollY to settle
+  before asserting the page "stays put".
+- Verified: `make ui-test` all passed (↓ shown and centred over the composer, tap goes to the bottom and follows,
+  a manual scroll to the bottom hides it); screenshots read in light and dark.
+

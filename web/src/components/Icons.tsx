@@ -22,6 +22,7 @@ export const Send = ({ size = 20 }: P) => <Svg size={size}><path d="M4 12l16-8-6
 export const Stop = ({ size = 18 }: P) => <Svg size={size}><rect x="6" y="6" width="12" height="12" rx="1.5" /></Svg>
 export const Mic = ({ size = 20 }: P) => <Svg size={size}><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></Svg>
 export const Back = ({ size = 22 }: P) => <Svg size={size}><path d="M15 5l-7 7 7 7" /></Svg>
+export const Down = ({ size = 22 }: P) => <Svg size={size}><path d="M12 5v14M6 13l6 6 6-6" /></Svg>
 export const Chevron = ({ size = 18 }: P) => <Svg size={size}><path d="M9 5l7 7-7 7" /></Svg>
 export const Check = ({ size = 16 }: P) => <Svg size={size}><path d="M5 12l5 5 9-10" /></Svg>
 export const Cross = ({ size = 16 }: P) => <Svg size={size}><path d="M6 6l12 12M18 6L6 18" /></Svg>
