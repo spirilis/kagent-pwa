@@ -46,7 +46,7 @@ export function useControllerVersion() {
 export function Layout({ children }: { children: ReactNode }) {
   const wide = useWide()
   const { pathname } = useLocation()
-  const immersive = !wide && /^\/chats\/[^/]+\/[^/]+\/[^/]+/.test(pathname)
+  const immersive = !wide && /^\/chats\/(?!templates\/)[^/]+\/[^/]+\/[^/]+/.test(pathname)
   const version = useControllerVersion()
   const demo = version.data?.kagentVersion.startsWith('fake')
   const [message, setMessage] = useState<string | null>(null)

@@ -175,6 +175,9 @@ a.row:active, .row a.row-body:active { background: var(--row-press-bg); }
 .row-menu-item:hover { background: var(--nav-hover-bg); }
 a.row-menu-item, a.icon-btn { text-decoration: none; }
 .row-menu-danger { color: var(--danger-text); }
+.row-menu-item:disabled { opacity: .45; background: transparent; }
+.tpl-view { gap: 18px; }
+.row-menu-note { margin: 0; padding: 0 12px 10px; max-width: 240px; font-size: 13px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 
 /* A question with a button per answer (components/ChoiceDialog.tsx). */
 .choice-dialog { width: calc(100vw - 48px); max-width: 420px; margin: auto; padding: 20px; border: 2px solid var(--edge); border-radius: 16px; background: var(--surface); color: var(--text); box-shadow: 0 6px 0 var(--edge); }

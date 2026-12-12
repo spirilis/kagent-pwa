@@ -695,3 +695,18 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
 - Note: the class is set on the DOM, not React state; it holds while the reply is unchanged (a finished reply
   never re-renders). A reply still streaming may redraw a table and drop it.
 
+
+## Round 26 — an Agent templates page under Chats (2026-12-11), 0.1.26
+- [x] Chats: an "Agent templates ›" row under the Agents list opens `/chats/templates`: New agent template first,
+  then each template (description, servers, used by n agents) with its ⋮ menu.
+- [x] `/chats/templates/:ns/:name`: what the template sets (the agent card's `TemplateFacts`), the agents that use
+  it, then Edit, Tools and Delete.
+- [x] Delete only when nothing uses it (agents by ref, the hidden titler included, and sub-agent bindings in
+  agents and templates): the menu item and the button are off and say who uses it; off while the lists load. The
+  write re-reads both lists first, since kagent itself deletes a template in use. Same item on the Tools page.
+- [x] New / edit forms return to the page they were opened from.
+- Verified: `make test` passed; the browser smoke passed (247 checks: Delete off with "Used by github-api" in Tools,
+  in the templates list and on the template page; Edit and Back return to the template page; once the agent is
+  deleted the template deletes from its page and lands on the list; New opens from the templates page);
+  screenshots read, the Chats row in a one-off shot (the suite's Chats shot ends above it). Run through a wrapper, not `make ui-test`: in this shell
+  `setsid` forks, so the recipe's `kill -0 -$fake` reports the fake as exited while it is running.

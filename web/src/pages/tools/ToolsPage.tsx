@@ -3,11 +3,9 @@
 import { Link } from 'react-router'
 import { errorText, useAppNamespace } from '../../api'
 import { Chevron, Plus } from '../../components/Icons'
-import { TopBar, useShell } from '../../components/Layout'
-import { DeleteItem, EditItem, RowMenu } from '../../components/RowMenu'
-import { useWrite } from '../../hooks'
-import type { AgentTemplateCR, ToolBinding } from '../../kagentApi'
-import { deleteTemplate } from '../agents/create'
+import { TopBar } from '../../components/Layout'
+import { EditItem, RowMenu } from '../../components/RowMenu'
+import { DeleteTemplateItem } from '../agents/TemplatesPage'
 import { useAgents } from '../chats/AgentsPage'
 import { boundServers, kindOf, splitRef, usesTemplate, useTemplates, useToolServers } from './tools'
 
@@ -77,7 +75,7 @@ export function ToolsPage() {
                   </Link>
                   <RowMenu label={t.metadata.name}>
                     <EditItem label={t.metadata.name} to={`/tools/templates/${ns}/${t.metadata.name}/edit`} />
-                    <DeleteTemplateItem template={t} />
+                    <DeleteTemplateItem namespace={ns} name={t.metadata.name} />
                   </RowMenu>
                 </li>
               )
@@ -111,26 +109,5 @@ export function ToolsPage() {
         )}
       </section>
     </>
-  )
-}
-
-/** Delete in a template row's ⋮ menu. */
-function DeleteTemplateItem({ template }: { template: AgentTemplateCR }) {
-  const { namespace = '', name } = template.metadata
-  const { toast } = useShell()
-  const agents = useAgents(true)
-  const templates = useTemplates()
-  const del = useWrite(() => deleteTemplate(namespace, name))
-  const question = () => {
-    const asSubAgent = (tools: ToolBinding[] | undefined) => !!tools?.some((b) => b.subAgent?.templateRef?.name === name)
-    const users = [
-      ...(agents.data ?? []).filter((a) => usesTemplate(a, template.metadata) || asSubAgent(a.spec.template.inline?.tools)).map((a) => a.metadata.name),
-      ...(templates.data ?? []).filter((t) => t.metadata.namespace === namespace && asSubAgent(t.spec.tools)).map((t) => `${t.metadata.name} (template)`),
-    ]
-    return `Delete the agent template “${name}”?${users.length ? ` Still used by ${users.join(', ')}: what is running keeps running, but can no longer be updated.` : ''}`
-  }
-  return (
-    <DeleteItem label={`agent template ${name}`} question={question} disabled={del.isPending}
-      onDelete={() => del.mutate(undefined, { onSuccess: () => toast('Agent template deleted'), onError: (e) => toast(errorText(e)) })} />
   )
 }

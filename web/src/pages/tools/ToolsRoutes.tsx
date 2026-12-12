@@ -13,7 +13,7 @@ export function ToolsRoutes() {
       <Route path="servers/new" element={<ServerNewPage />} />
       <Route path="servers/:ns/:name" element={<ServerPage />} />
       <Route path="templates/:ns/:name" element={<TemplateToolsPage />} />
-      <Route path="templates/:ns/:name/edit" element={<TemplateEditPage />} />
+      <Route path="templates/:ns/:name/edit" element={<TemplateEditPage home="/tools/templates" />} />
       <Route path="agents/:ns/:name" element={<AgentToolsPage />} />
       <Route path="*" element={<Navigate to="/tools" replace />} />
     </Routes>

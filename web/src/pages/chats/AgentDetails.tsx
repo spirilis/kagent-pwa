@@ -84,7 +84,7 @@ export function AgentDetails({ agent, open, onClose }: { agent: AgentCR; open: b
 }
 
 /** What a template (or an inline one) sets: model, prompt, tools, skills. */
-function TemplateFacts({ spec }: { spec: AgentTemplateSpec }) {
+export function TemplateFacts({ spec }: { spec: AgentTemplateSpec }) {
   const servers = new Map<string, { kind: string; name: string; tools: Set<string>; all: boolean; approval: Set<string>; allApproval: boolean }>()
   for (const b of spec.tools ?? []) {
     if (!b.mcp) continue

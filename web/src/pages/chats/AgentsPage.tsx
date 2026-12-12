@@ -1,10 +1,10 @@
 // Chats home: pick up where you left off (recent chats) first, then every agent you can talk to, then + New (an
-// agent or an agent template).
+// agent or an agent template), then the way to the agent templates, which have a page of their own.
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { errorText, useAppNamespace, useInfo } from '../../api'
-import { Plus, StatusDot } from '../../components/Icons'
+import { Chevron, Plus, StatusDot } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
 import { Choice, ChoiceDialog } from '../../components/ChoiceDialog'
 import { DeleteItem, EditItem, RowMenu } from '../../components/RowMenu'
@@ -88,6 +88,17 @@ export function AgentsPage() {
           ))}
           <li>
             <button type="button" className="add-row" onClick={() => setAsking(true)}><span className="add-slot"><Plus /></span>New</button>
+          </li>
+        </ul>
+        <ul className="list">
+          <li>
+            <Link className="row" to="/chats/templates">
+              <div className="row-body">
+                <span className="row-name">Agent templates</span>
+                <span className="row-meta">Setups that agents share</span>
+              </div>
+              <Chevron />
+            </Link>
           </li>
         </ul>
       </section>

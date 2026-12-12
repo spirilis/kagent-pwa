@@ -183,6 +183,33 @@ export function boundServers(tools: ToolBinding[] | undefined, owner: string): s
 export const usesTemplate = (a: AgentCR, t: { namespace?: string; name: string }) =>
   a.metadata.namespace === t.namespace && a.spec.template.ref?.name === t.name
 
+/** Who uses a template: agents made from it, and agents and other templates that call it as a sub-agent. */
+export function templateUsers(agents: AgentCR[], templates: AgentTemplateCR[], t: { namespace?: string; name: string }): string[] {
+  const asSubAgent = (tools: ToolBinding[] | undefined) => !!tools?.some((b) => b.subAgent?.templateRef?.name === t.name)
+  return [
+    ...agents.filter((a) => a.metadata.namespace === t.namespace && (usesTemplate(a, t) || asSubAgent(a.spec.template.inline?.tools))).map((a) => a.metadata.name),
+    ...templates.filter((o) => o.metadata.namespace === t.namespace && o.metadata.name !== t.name && asSubAgent(o.spec.tools)).map((o) => `${o.metadata.name} (template)`),
+  ]
+}
+
+/** "Used by a, b": why a template cannot be deleted. */
+export const usedBy = (users: string[]) => `Used by ${users.join(', ')}`
+
+/** Deletes a template nothing uses. kagent would delete one in use too, so both lists are read again first. */
+export async function deleteUnusedTemplate(namespace: string, name: string) {
+  const [a, t] = await Promise.all([
+    rpc(AgentService).listAgents({ page: { limit: 100 } }),
+    rpc(AgentTemplateService).listAgentTemplates({ page: { limit: 100 } }),
+  ])
+  const users = templateUsers(
+    a.agents.map((x) => unwrap<AgentCR>(x.resource)).filter((x): x is AgentCR => !!x),
+    t.agentTemplates.map((x) => unwrap<AgentTemplateCR>(x.resource)).filter((x): x is AgentTemplateCR => !!x),
+    { namespace, name },
+  )
+  if (users.length) throw new Error(`${usedBy(users)}: not deleted`)
+  await rpc(AgentTemplateService).deleteAgentTemplate({ ref: { namespace, name } })
+}
+
 // ---------- servers ----------
 
 export interface HeaderDraft {

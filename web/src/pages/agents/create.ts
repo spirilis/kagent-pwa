@@ -276,5 +276,3 @@ export async function createTemplate(namespace: string, name: string, spec: Agen
 export const createAgent = (name: string, spec: AgentSpec, policy?: PolicyDraft) =>
   api.createAgent({ name, spec, ...(policy ? { egressPolicy: newPolicyRequest(policy) } : {}) })
 
-export const deleteTemplate = (namespace: string, name: string) =>
-  rpc(AgentTemplateService).deleteAgentTemplate({ ref: { namespace, name } })

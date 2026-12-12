@@ -10,7 +10,8 @@ import { MePage } from './pages/MePage'
 import { AgentsPage } from './pages/chats/AgentsPage'
 import { AgentChatsPage } from './pages/chats/AgentChatsPage'
 import { AgentEditPage, AgentNewPage } from './pages/agents/AgentNewPage'
-import { TemplateNewPage } from './pages/agents/TemplateNewPage'
+import { TemplateEditPage, TemplateNewPage } from './pages/agents/TemplateNewPage'
+import { TemplatePage, TemplatesPage } from './pages/agents/TemplatesPage'
 import { ChatPage } from './pages/chats/ChatPage'
 import { SchedulesPage } from './pages/schedules/SchedulesPage'
 import { ScheduleDetailPage } from './pages/schedules/ScheduleDetailPage'
@@ -138,7 +139,11 @@ function Gate() {
         <Route path="/" element={<Navigate to="/chats" replace />} />
         <Route path="/chats" element={<AgentsPage />} />
         <Route path="/chats/new-agent" element={<AgentNewPage />} />
-        <Route path="/chats/new-template" element={<TemplateNewPage />} />
+        <Route path="/chats/new-template" element={<TemplateNewPage back="/chats" />} />
+        <Route path="/chats/templates" element={<TemplatesPage />} />
+        <Route path="/chats/templates/new" element={<TemplateNewPage back="/chats/templates" />} />
+        <Route path="/chats/templates/:ns/:name" element={<TemplatePage />} />
+        <Route path="/chats/templates/:ns/:name/edit" element={<TemplateEditPage home="/chats/templates" />} />
         <Route path="/chats/:ns/:agent" element={<AgentChatsPage />} />
         <Route path="/chats/:ns/:agent/edit" element={<AgentEditPage />} />
         <Route path="/chats/:ns/:agent/:session" element={<ChatPage />} />
