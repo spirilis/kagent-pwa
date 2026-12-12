@@ -53,3 +53,7 @@ saw the multi-part shape.
 
 - "Our local kagent" is `../kagent/kagent` (sync-kagent.py's default), not `kagent.main` or the k8s folders. Read it
   directly, and check for a staged, unfinished merge: `git log`/`git diff HEAD` alone can miss the newest upstream work.
+
+- Don't hand a one-line-output model a decision to make ("keep the title if it still fits"): it answers the
+  decision, and the answer gets saved ("Current title still fits, but the chat has moved from"). Give it only the
+  material to produce the output from, and say that earlier turns in its reused chat don't count. (2026-12-12)

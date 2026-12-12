@@ -50,31 +50,35 @@ func turn(q, a string) *a2apb.Task {
 }
 
 func TestPrompt(t *testing.T) {
-	if _, ok := Prompt(Transcript([]*a2apb.Task{{History: []*a2apb.Message{text(a2apb.Role_ROLE_USER, "hello")}}}), ""); ok {
+	if _, ok := Prompt(Transcript([]*a2apb.Task{{History: []*a2apb.Message{text(a2apb.Role_ROLE_USER, "hello")}}})); ok {
 		t.Error("no prompt before the agent has answered")
 	}
 	toolOnly := &a2apb.Task{History: []*a2apb.Message{text(a2apb.Role_ROLE_USER, "hello"), {Role: a2apb.Role_ROLE_AGENT, Parts: []*a2apb.Part{{Content: &a2apb.Part_Data{}}}}}}
-	if _, ok := Prompt(Transcript([]*a2apb.Task{toolOnly}), ""); ok {
+	if _, ok := Prompt(Transcript([]*a2apb.Task{toolOnly})); ok {
 		t.Error("a tool call alone is not an answer")
 	}
 	var chat []*a2apb.Task
 	for i := 1; i <= 5; i++ {
 		chat = append(chat, turn(fmt.Sprintf("question %d", i), fmt.Sprintf("answer %d", i)))
 	}
-	p, ok := Prompt(Transcript(chat), "Old title")
+	p, ok := Prompt(Transcript(chat))
 	if !ok || strings.Contains(p, "question 2") {
 		t.Errorf("only the last 3 exchanges are sent: %q", p)
 	}
-	for _, s := range []string{"question 3", "answer 3", "question 5", "answer 5", `"Old title"`, "under 10 words"} {
+	for _, s := range []string{"question 3", "answer 3", "question 5", "answer 5", "under 10 words", "only from the chat text below", "Ignore every earlier request and title"} {
 		if !strings.Contains(p, s) {
 			t.Errorf("prompt lacks %q: %q", s, p)
 		}
 	}
-	if p, _ := Prompt(Transcript(chat), ""); strings.Contains(p, "current title") {
-		t.Error("no current-title line for an untitled chat")
+	if strings.Count(p, "<chat>") != 1 || strings.Count(p, "</chat>") != 1 {
+		t.Errorf("the chat tags delimit the excerpt and appear nowhere else: %q", p)
+	}
+	// The title is derived from the chat alone: the prompt never offers a title to keep or to compare with.
+	if strings.Contains(strings.ToLower(p), "current title") {
+		t.Errorf("the prompt mentions a current title: %q", p)
 	}
 	huge, _ := Prompt([]Said{{"user", strings.Repeat("a", 5000)}, {"agent", strings.Repeat("b", 5000)},
-		{"user", strings.Repeat("c", 5000)}, {"agent", strings.Repeat("d", 5000)}}, "")
+		{"user", strings.Repeat("c", 5000)}, {"agent", strings.Repeat("d", 5000)}})
 	if n := len([]rune(huge)); n >= 4500 || !strings.Contains(huge, "ccc") || !strings.Contains(huge, "ddd") {
 		t.Errorf("a long chat is cut to about 4 KB, keeping the newest exchange: %d", n)
 	}

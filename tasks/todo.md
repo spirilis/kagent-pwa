@@ -710,3 +710,14 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
   deleted the template deletes from its page and lands on the list; New opens from the templates page);
   screenshots read, the Chats row in a one-off shot (the suite's Chats shot ends above it). Run through a wrapper, not `make ui-test`: in this shell
   `setsid` forks, so the recipe's `kill -0 -$fake` reports the fake as exited while it is running.
+
+
+## Round 27 — the titler titles from the chat alone (2026-12-12), 0.1.27
+- [x] A chat got the title "Current title still fits, but the chat has moved from": the prompt asked the titler to
+  keep or change the current title, and it answered that question. `Prompt` no longer takes or shows the current
+  title; it tells the titler to derive the title only from the excerpt, to ignore earlier requests and titles in
+  its (reused) chat, and never to comment. `run` still compares the reply with the current name before renaming.
+- Verified: `go vet` and `go test ./internal/titler/ ./internal/httpapi/` pass. The browser smoke was not run: the
+  fake reads the prompt only between `<chat>` and `</chat>`, which a unit test now pins to one occurrence each.
+  The live model's behaviour is unverified until deployed.
+- Expect titles to be reworded more often: nothing anchors a new title to the old one now.

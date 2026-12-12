@@ -104,9 +104,13 @@ func cut(s string, n int) string {
 
 func runeLen(s string) int { return len([]rune(s)) }
 
-// Prompt is what the titler is asked: the chat's last exchanges (text only) and its current title. ok is false
-// while the agent has said nothing yet, since there is nothing to title.
-func Prompt(said []Said, current string) (prompt string, ok bool) {
+// Prompt is what the titler is asked: the chat's last exchanges (text only), and nothing else. ok is false while
+// the agent has said nothing yet, since there is nothing to title.
+//
+// The chat's current title is deliberately left out: asked to keep it or change it, the model answered the
+// question ("Current title still fits, but the chat has moved from…") and that became the title. The titler's own
+// chat is reused across turns, so the prompt also tells it to disregard what it was asked and answered before.
+func Prompt(said []Said) (prompt string, ok bool) {
 	var users []int
 	agent := false
 	for i, s := range said {
@@ -135,9 +139,11 @@ func Prompt(said []Said, current string) (prompt string, ok bool) {
 	for len(lines) > 2 && runeLen(strings.Join(lines, "\n\n")) > excerptChars {
 		lines = lines[1:]
 	}
-	head := []string{"Title this chat in under 10 words. Reply with the title only: one line, no quotes, no full stop."}
-	if current != "" {
-		head = append(head, `Its current title is "`+current+`". Keep it if it still fits; change it if the chat moved on.`)
+	head := []string{
+		"Title the chat below in under 10 words. Reply with the title only: one line, no quotes, no full stop.",
+		"Derive the title only from the chat text below: a short noun phrase naming what that chat is about.",
+		"Ignore every earlier request and title in this conversation; each is for a different moment or a different chat.",
+		"Never comment on the title, compare it with another one, or explain your choice.",
 	}
 	return strings.Join(append(head, "", "<chat>", cut(strings.Join(lines, "\n\n"), excerptChars), "</chat>"), "\n"), true
 }

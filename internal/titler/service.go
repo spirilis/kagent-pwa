@@ -446,7 +446,7 @@ func (s *Service) run(user identity.User, j *job) (state, name, code, outcome st
 	if len(tasks) > 0 {
 		latest = tasks[len(tasks)-1].GetId()
 	}
-	prompt, ok := Prompt(Transcript(tasks), current)
+	prompt, ok := Prompt(Transcript(tasks))
 	if !ok {
 		return StateDone, current, "", "unchanged" // the agent has not answered yet: nothing to title
 	}

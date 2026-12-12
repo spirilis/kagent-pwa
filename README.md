@@ -180,7 +180,8 @@ so its model, credentials and egress are kagent's own.
   (older ones, scheduled runs) a list shows (three per list view), the browser calls
   `POST /api/v1/chats/{id}/title` and carries on: nothing waits on it.
 - The server reads the chat's last 3 exchanges back from kagent (text only, about 4 KB at most; reading a chat
-  never wakes its runtime) and sends them to the titler with the chat's current title. It saves the reply,
+  never wakes its runtime) and sends them to the titler, which titles the chat from that text alone (it is never
+  shown the current title, and is told to ignore its own earlier turns). It saves the reply,
   cleaned to one line of at most 10 words, with `UpdateSessionName`. Every call is made **as the chat's owner**:
   a chat that isn't yours answers 404, exactly like a missing one.
 - Every call to an agent is a turn in some chat, and a new chat starts a runtime. So the server keeps one titler
