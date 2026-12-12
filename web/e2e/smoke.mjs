@@ -408,6 +408,48 @@ try {
   const g4 = await gap()
   check(g4 <= 32, 'and ends at the bottom', () => `gap ${g4}`)
 
+  // Double-tapping a table stops it wrapping (it scrolls sideways); one table at a time; again wraps it again.
+  await msg.fill('Please show me tables of the pods')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  const frames = p.locator('.bubble-agent').last().locator('.md-scroll')
+  check(await frames.count() === 2, 'the reply has two tables')
+  const wideOf = () => frames.evaluateAll((fs) => fs.map((f) => f.classList.contains('md-nowrap') && getComputedStyle(f.querySelector('td')).whiteSpace === 'nowrap' && f.scrollWidth > f.clientWidth + 20))
+  // Centred first: scrollIntoViewIfNeeded counts a table under the sticky composer as visible.
+  const tapTwice = async (loc) => {
+    await loc.evaluate((e) => e.scrollIntoView({ block: 'center' }))
+    await p.waitForTimeout(100)
+    const b = await loc.boundingBox()
+    const at = { x: b.x + Math.min(60, b.width / 2), y: b.y + Math.min(30, b.height / 2) }
+    const hit = await loc.evaluate((e, { x, y }) => e.contains(document.elementFromPoint(x, y)), at)
+    check(hit, 'the double tap lands on its target')
+    await p.touchscreen.tap(at.x, at.y)
+    await p.waitForTimeout(80)
+    await p.touchscreen.tap(at.x, at.y)
+    await p.waitForTimeout(150)
+  }
+  check(JSON.stringify(await wideOf()) === '[false,false]', 'tables wrap to start with')
+  await frames.first().evaluate((e) => e.scrollIntoView({ block: 'center' }))
+  await p.waitForTimeout(100)
+  await p.touchscreen.tap(...await frames.first().boundingBox().then((b) => [b.x + 40, b.y + 20]))
+  await p.waitForTimeout(500)
+  check(JSON.stringify(await wideOf()) === '[false,false]', 'a single tap changes nothing')
+  await tapTwice(frames.first())
+  check(JSON.stringify(await wideOf()) === '[true,false]', 'a double tap on a table stops it wrapping, and it scrolls sideways')
+  await shoot(p, 'phone-chat-table-wide')
+  await tapTwice(p.locator('.bubble-agent').last().getByText('Some text between the tables.'))
+  check(JSON.stringify(await wideOf()) === '[true,false]', 'a double tap on text outside a table changes nothing')
+  await tapTwice(frames.nth(1))
+  check(JSON.stringify(await wideOf()) === '[false,true]', 'a double tap on another table wraps the first again and unwraps this one')
+  await tapTwice(frames.nth(1))
+  check(JSON.stringify(await wideOf()) === '[false,false]', 'a double tap on the wide table wraps it again')
+  check(await p.evaluate(() => String(window.getSelection())) === '', 'double taps leave no word selected')
+  await p.waitForTimeout(700) // a dblclick just after a touch double tap is the phone's own echo of it, ignored
+  await frames.first().dblclick()
+  const byMouse = JSON.stringify(await wideOf())
+  await frames.first().dblclick()
+  check(byMouse === '[true,false]' && JSON.stringify(await wideOf()) === '[false,false]', 'a mouse double-click does the same, and back', () => byMouse)
+
   // A turn with a failing call: the block updates in place, with finished/failed counts once one failed.
   const runsBefore = await p.locator('.toolrun').count()
   await msg.fill('Any warnings in kagent?')

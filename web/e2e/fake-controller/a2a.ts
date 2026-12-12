@@ -144,6 +144,16 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
       answer: `Finally done with "${subject}".`,
     };
   }
+  if (/\bshow me tables\b/i.test(prompt)) {
+    // Two tables too wide for a phone: they wrap until double-tapped.
+    const row = (i: number) => `| web-${i}-7d9f8c6b5a | kube-system-node-pool-${i}-eu-west-1a | Running since the last deploy on Tuesday | 0 restarts, healthy liveness probe |`;
+    const table = (title: string) => `**${title}**\n\n| Pod | Node | Status | Notes |\n|---|---|---|---|\n${[1, 2, 3].map(row).join("\n")}`;
+    return {
+      tool: "k8s_get_pods", args: { namespace: "default" },
+      result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
+      answer: `${table("First table")}\n\nSome text between the tables.\n\n${table("Second table")}`,
+    };
+  }
   if (/\bwrite at length\b/i.test(prompt)) {
     // A long answer streamed over ~13 s: taller than a phone screen, so a test can scroll up while it grows.
     return {

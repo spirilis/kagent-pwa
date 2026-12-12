@@ -306,6 +306,8 @@ select.input { appearance: auto; }
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1.5px solid var(--rule); padding: 4px 8px; text-align: left; vertical-align: top; }
 .md th { background: var(--surface-2); font-weight: 600; }
+/* Double-tapped: this one table runs at its natural width and scrolls sideways (ChatPage useTableUnwrap). */
+.md-scroll.md-nowrap th, .md-scroll.md-nowrap td { white-space: nowrap; }
 .md hr { border: 0; border-top: 1.5px solid var(--rule); margin: 10px 0; }
 .tool { border: 1.5px solid var(--rule); border-radius: 8px; background: var(--surface-2); font-size: 13px; color: var(--text); }
 .tool summary { padding: 6px 8px; cursor: pointer; display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-weight: 600; overflow: hidden; }

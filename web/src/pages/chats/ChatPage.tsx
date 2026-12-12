@@ -146,6 +146,9 @@ function ChatView() {
     onCancel: () => move(0, !reducedMotion()),
   })
 
+  // Double-tapping a table lets it run wide (no wrapping, scroll sideways); one such table at a time.
+  useTableUnwrap(strip)
+
   // Keep the newest words in view as they stream, unless the user has scrolled up to read: then the page stays
   // where they put it until they scroll back to the bottom (or send a message), and a ↓ button over the composer
   // says more has arrived below.
@@ -670,5 +673,64 @@ function useFollowBottom(end: RefObject<HTMLElement | null>) {
     }
   }, [])
   return { following, behind, setBehind, jump }
+}
+
+/** A double tap: two taps this close in time (ms) and place (px), each a tap, not a drag. */
+const DOUBLE_TAP = { ms: 350, px: 30, still: 10 }
+
+/**
+ * Double-tapping a table in a reply stops it wrapping, so it scrolls sideways at its natural width; double-tapping
+ * it again wraps it again. Only one table runs wide at a time: double-tapping another wraps the first. Touch taps
+ * are timed here (phones' own double-tap zoom is off in the transcript); a mouse double-click does the same.
+ */
+function useTableUnwrap(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const el = root.current
+    if (!el) return
+    let wide: Element | undefined
+    let down: { x: number; y: number } | undefined
+    let lastTap: { t: number; x: number; y: number; table: Element } | undefined
+    let touchedAt = 0
+    const tableAt = (target: EventTarget | null) => (target as Element | null)?.closest?.('.md .md-scroll') ?? undefined
+    const toggle = (table: Element) => {
+      if (wide && wide !== table) wide.classList.remove('md-nowrap')
+      wide = table.classList.toggle('md-nowrap') ? table : undefined
+      // A double tap or click also selects a word; that is not what was meant.
+      window.getSelection()?.removeAllRanges()
+    }
+    const onDown = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') down = { x: e.clientX, y: e.clientY }
+    }
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse' || !down) return
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y)
+      down = undefined
+      const table = tableAt(e.target)
+      if (!table || moved > DOUBLE_TAP.still) {
+        lastTap = undefined
+        return
+      }
+      const now = performance.now()
+      if (lastTap && lastTap.table === table && now - lastTap.t < DOUBLE_TAP.ms && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < DOUBLE_TAP.px) {
+        lastTap = undefined
+        touchedAt = now
+        toggle(table)
+      } else lastTap = { t: now, x: e.clientX, y: e.clientY, table }
+    }
+    const onDblClick = (e: MouseEvent) => {
+      // Phones may follow a double tap with a dblclick of their own: already handled.
+      if (performance.now() - touchedAt < 600) return
+      const table = tableAt(e.target)
+      if (table) toggle(table)
+    }
+    el.addEventListener('pointerdown', onDown)
+    el.addEventListener('pointerup', onUp)
+    el.addEventListener('dblclick', onDblClick)
+    return () => {
+      el.removeEventListener('pointerdown', onDown)
+      el.removeEventListener('pointerup', onUp)
+      el.removeEventListener('dblclick', onDblClick)
+    }
+  }, [root])
 }
 

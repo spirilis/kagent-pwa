@@ -682,3 +682,16 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
 - Verified: `make ui-test` all passed (↓ shown and centred over the composer, tap goes to the bottom and follows,
   a manual scroll to the bottom hides it); screenshots read in light and dark.
 
+## Round 25 — double-tap a table to stop it wrapping (2026-12-11), 0.1.25
+- [x] `useTableUnwrap` (ChatPage): a double tap (two still taps within 350 ms and 30 px, on the same table) or a
+  mouse double-click on a reply's table toggles `.md-nowrap` on its `.md-scroll` frame (cells `white-space: nowrap`;
+  the frame already scrolls sideways and is not a chat swipe). One wide table at a time; double-tapping another
+  wraps the first. The word a double tap selects is cleared. A dblclick within 600 ms of a touch double tap is
+  ignored (the phone's echo).
+- [x] Fake: "show me tables" answers with two four-column tables too wide for a phone.
+- Verified: `make ui-test` all passed (wraps at first; single tap nothing; double tap unwraps and it scrolls; text
+  between tables does nothing; another table swaps; again wraps; no selection left; mouse double-click both ways);
+  screenshot read.
+- Note: the class is set on the DOM, not React state; it holds while the reply is unchanged (a finished reply
+  never re-renders). A reply still streaming may redraw a table and drop it.
+
