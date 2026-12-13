@@ -867,3 +867,32 @@ The auditor accepted every refutation and added three findings and notes on C an
   the token. A request a 0.1.29 tab has out at that moment, if it gets a 401, is returned as it is (one failed
   request, no sign-out); the next one works. Gone once every tab has reloaded.
 - Open: the kagent stub sync (its own round).
+
+## Round 29 — sync with kagent a7d19c0, kagent's chat code, update chat (2026-12-13), 0.1.30
+
+The pin 5844fc1 is on no branch; kagent (and linode's controller) is at a7d19c0. Three vendored files were
+edited in place here (0.1.11, 0.1.17), and kagent has since built the same features its own way. Decided:
+adopt kagent's chat code and port the chat page; add UpgradeSession in the same round.
+
+### 1. Generated stubs (no behaviour change)
+- [x] `web/src/gen` and `internal/gen/kagent/api/v1` at a7d19c0; builds and checks pass with the old chat code
+
+### 2. kagent's chat code and the chat page
+- [ ] `scripts/sync-kagent.py`: re-apply two local edits with count checks (P1: `refreshTranscript` follows a
+      running turn; C1: an artifact's time from its timeline position); refuse a dirty kagent tree; warn when
+      HEAD is on no remote branch; the docstring no longer says "verbatim"
+- [ ] `ChatPage.tsx`: the queue sends with `sendQueued` under the item's id; a busy refusal stays quiet and
+      follows the running turn; a message never accepted returns to the queue; Retry / Dismiss
+- [ ] Sign-in links (`url_elicitation`): a card, and the link on a tool approval that carries one
+- [ ] Fake controller and smoke: busy refusal from a second page, a hidden page shown again, a send that
+      fails before acceptance, the sign-in card
+- [ ] `Chart.yaml` 0.1.30, README
+
+### 3. Update a chat to the agent's latest revision
+- [ ] Proxy allowlist: `SessionService/UpgradeSession` (update, sessions), with a test
+- [ ] `ChatPage.tsx`: the notice and **Update chat** when `availableRevision` is set
+- [ ] Fake controller (`availableRevision`, `upgradeSession`), selftest, smoke, README
+
+### Not doing
+- Files in the composer, restore-to-composer on Stop, `RevertSession`, share links and their polling.
+- Offering P1 and C1 to kagent: later, and then both patches go away.
