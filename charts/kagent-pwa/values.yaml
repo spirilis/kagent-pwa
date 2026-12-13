@@ -73,7 +73,8 @@ controller:
 # chats are hidden in the app unless "Show the titler agent" is on (Me).
 #
 # One replica does all the titling, elected with a coordination.k8s.io Lease
-# (needs rbac.create); the others pass title requests to it. Queued requests
+# (needs rbac.create: with several replicas and rbac.create off, the chart
+# refuses to render); the others pass title requests to it. Queued requests
 # are kept in memory only: a restart drops them and the browser asks again.
 titler:
   enabled: false
@@ -89,7 +90,8 @@ titler:
   # Turns in one titler chat before the server starts a new one (keeps the
   # titler's history, and so its token use, short).
   rotateAfter: 10
-  # Full titler chats kept per user; older and failed ones are deleted.
+  # Full titler chats kept per user; older and failed ones are deleted. 0 keeps
+  # only the one in use.
   keepRetired: 1
   # How often the leader cleans up every recently seen user's titler chats.
   gcInterval: 10m
@@ -234,7 +236,10 @@ service:
   port: 80
   # Fixed node port (e.g. 30080). Only rendered for NodePort / LoadBalancer.
   nodePort: ""
-  # Prometheus metrics (:9090/metrics) as the named port `metrics`.
+  # Prometheus metrics (:9090/metrics) as the named port `metrics`. Only on a
+  # ClusterIP Service: the endpoint needs no sign-in, so a NodePort or
+  # LoadBalancer Service does not carry it (each pod still serves it, and the
+  # PodMonitor below scrapes the pods).
   metricsPort: 9090
   annotations: {}
 
@@ -253,11 +258,14 @@ metrics:
 ingress:
   enabled: false
   className: nginx
-  # Chats stream for minutes: keep the connection open and unbuffered.
+  # Chats stream for minutes: keep the connection open and unbuffered. A
+  # message with attachments may be up to 16 MiB (the app's and the
+  # controller's limit); ingress-nginx stops at 1 MiB unless told.
   annotations:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "1800"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "1800"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-body-size: "16m"
   # Add a spec.tls block even without certManager (for a Secret you manage
   # yourself, named certManager.secretName or <fullname>-tls). With
   # certManager.enabled the tls block is always added.

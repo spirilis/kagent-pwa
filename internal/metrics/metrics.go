@@ -1,5 +1,6 @@
 // Package metrics keeps the server's Prometheus metrics on a private registry, served on their own
-// listener (never on the API port, the Service or the Ingress: the endpoint is unauthenticated).
+// listener, never on the API port and so never through the Ingress or Gateway: the endpoint is
+// unauthenticated. (The chart puts the listener on the Service only when that is a ClusterIP.)
 // Label values stay bounded: routes are mux patterns ("GET /api/v1/notes/{id}" -> "/api/v1/notes/{id}"),
 // never raw paths, and every /ui/ request is one route, "/ui/".
 package metrics

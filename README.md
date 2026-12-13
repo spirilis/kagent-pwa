@@ -193,19 +193,20 @@ so its model, credentials and egress are kagent's own.
 - Every call to an agent is a turn in some chat, and a new chat starts a runtime. So the server keeps one titler
   chat ("Chat titles") per user, owned by that user, with a turn per title. After `titler.rotateAfter` (10)
   turns it starts a new one, so the titler's history (and token use) stays short. It keeps
-  `titler.keepRetired` (1) full ones and deletes older and failed ones, after each rotation and every
-  `titler.gcInterval` (10m).
+  `titler.keepRetired` (1; 0 keeps none) full ones and deletes older and failed ones, after each rotation and
+  every `titler.gcInterval` (10m).
 - Requests queue in memory, one queue per user (a titler chat takes one turn at a time). A user may have
   `titler.maxQueuedPerUser` (5) queued or running; `titler.maxConcurrent` (10) turns run at once across all users.
   A restart drops the queues; the browser asks again on a later view.
 - One replica does all the titling, elected with a Lease (`<release>-titler`); the others pass title requests
-  to it, with the caller's own sign-in.
+  to it, with the caller's own sign-in. The Lease needs the Kubernetes API (`rbac.create`): the chart refuses
+  the titler with several replicas and `rbac.create: false`, where every replica would title on its own.
 - The titler agent and its chats are hidden from the app's lists. **Show the titler agent** on Me (per device)
   lists them. kagent's own UI shows them as usual.
 
 | Route (signed in) | Answers |
 |---|---|
-| `POST /api/v1/chats/{id}/title` | 202 queued (with `Location`), 409 already underway, 200 `{state:"current", name}` already titled for its latest turn, 404 not your chat, 422 the titler's own chat, 429 your queue is full, 503 titling off or no leader (both with `Retry-After`) |
+| `POST /api/v1/chats/{id}/title` | 202 queued (with `Location`), 409 already underway, 200 `{state:"current", name}` already titled for its latest turn, 404 not your chat, 422 the titler's own chat, 429 your queue is full, 503 no leader (with `Retry-After`) or titling off (without: it is a setting, not a wait) |
 | `GET /api/v1/titles?chat=…` (≤ 20) | `{"<id>": {state: queued\|running\|done\|failed\|none, name?, error?}}`, only your own requests |
 | `GET /api/v1/titler/stats` | counts only: queued, running, users, totals, titler chats rotated/deleted, last cleanup |
 
@@ -215,8 +216,11 @@ outstanding, pauses while the tab is hidden, and swaps the title in place when i
 Metrics (`:9090/metrics`): `kagent_pwa_titler_requests_total{result}`, `_jobs_total{outcome}`,
 `_job_duration_seconds`, `_running` (turns running now), `_queue_depth{user}` (each user's queue, labelled with
 their kagent user id; a series goes away when its queue empties), `_queued`, `_chats_rotated_total`,
-`_chats_deleted_total`, `_gc_runs_total{result}`, and `kagent_pwa_leader`. The chart can make a PodMonitor
-(`metrics.podMonitor.enabled`, off by default: it needs the Prometheus Operator CRDs).
+`_chats_deleted_total`, `_gc_runs_total{result}`, and `kagent_pwa_leader`. `requests_total` counts title
+requests (the POST), on the replica that took them: a follower counts `forwarded`, the leader the outcome. The
+chart can make a PodMonitor (`metrics.podMonitor.enabled`, off by default: it needs the Prometheus Operator
+CRDs). `/metrics` needs no sign-in, so the chart's Service carries the port only as a ClusterIP; with
+`service.type` NodePort or LoadBalancer, scrape the pods.
 
 Turn it on in the chart (`titler.enabled`, `titler.harness`, and a ModelConfig: `titler.modelConfig`, or
 `titler.model.create` to make a cheaper one just for titles). Without the chart, name an existing Agent in the
@@ -224,7 +228,8 @@ app's namespace with `titler.agent` (or `KAGENT_PWA_TITLER_AGENT`); empty turns 
 
 ## Configuration
 
-`kagent-pwa serve --config /etc/kagent-pwa/config.yaml` (or `KAGENT_PWA_CONFIG`):
+`kagent-pwa --config /etc/kagent-pwa/config.yaml` (or `KAGENT_PWA_CONFIG`; there is no `serve` word, and
+a stray argument is refused rather than starting without the config):
 
 ```yaml
 listen: ":8080"
@@ -237,7 +242,7 @@ titler:
   maxQueuedPerUser: 5            # a user's queued or running title requests
   pollIntervalMs: 2000           # the browser's background status poll
   rotateAfter: 10                # turns per titler chat
-  keepRetired: 1                 # full titler chats kept per user
+  keepRetired: 1                 # full titler chats kept per user (0: none)
   gcInterval: 10m
   leaseName: kagent-pwa-titler   # the Lease electing the titling replica
 controller:
@@ -415,7 +420,12 @@ commit; don't edit them here. The small hand-written shims next to them (`transp
 - The controller has no update RPC for MCP servers, so editing one deletes and recreates it.
 - The asserted JWT can't be verified downstream, so MCP servers that use `tokenPassthrough` to verify the
   user's token against the IdP will reject it.
-- Failed-login throttling is per username and per replica.
+- Failed-login throttling is per username and per replica: 10 wrong passwords for a name within 15 minutes lock
+  that name for the rest of the window. A replica remembers at most 10,000 names. While that many are inside
+  the window (someone is spraying made-up names), it refuses every local sign-in with 429, real users with the
+  right password included, until the oldest names age out; it neither empties the table nor treats known
+  names differently, since either would help the attacker. People already signed in, and OAuth sign-in, are
+  not affected.
 - Typed-in credentials are written with the server's ServiceAccount, not as the user (see Future RBAC).
 - The namespace focus filters what the screens list; it is not isolation. A link to another namespace's
   agent, chat or egress policy still opens, as far as the controller allows.

@@ -242,6 +242,9 @@ which always renders, so a bad combination fails every install/template/lint.
 {{- if ne (len $providers) (len (uniq $providers)) }}
 {{- fail "credentialProviders lists a name twice" }}
 {{- end }}
+{{- if and .Values.titler.enabled (include "kagent-pwa.multiReplica" .) (not .Values.rbac.create) }}
+{{- fail "titler.enabled with more than one replica (replicaCount > 1 or autoscaling) needs rbac.create: the replicas pick the one that titles with a Lease, and without the Kubernetes API each of them would title" }}
+{{- end }}
 {{- if and .Values.titler.enabled .Values.titler.create (not .Values.titler.harness) }}
 {{- fail "titler.harness must name a kagent Harness when titler.create is true" }}
 {{- end }}

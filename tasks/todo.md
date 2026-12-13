@@ -723,7 +723,7 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
 - Expect titles to be reworded more often: nothing anchors a new title to the old one now.
 
 
-## Round 28 — the GEMINI-NEON-FINDINGS.md audit, checked (2026-12-13) — A and B done in 0.1.28; C and D open
+## Round 28 — the GEMINI-NEON-FINDINGS.md audit, checked (2026-12-13) — A and B done in 0.1.28; C, D and the second round in 0.1.29
 Checked all 26 findings against the code, kagent (`feat/egress-authentications` a7d19c0) and substrate (df3a684).
 Every cited line exists as quoted. None of the 9 "High" is High on linode as the live values have it
 (`~/k8s/kagent-pwa/values-linode.yaml`: 1 replica, ClusterIP, Gateway, GitHub OAuth only, titler on; the repo's
@@ -764,40 +764,64 @@ fields). The titler Agent's live prompt still has both "current title" phrases.
   "unused" check depends on it). B10.5 seed `['info']` in `check()`.
 
 ### C. Server hardening (Go)
-- [ ] S1 (local login only; linode has none): on overflow drop expired entries first. **Decided
+- [x] S1 (local login only; linode has none): on overflow drop expired entries first. **Decided
   (2026-12-13): when 10k live names remain, refuse every sign-in with 429 until entries expire.** No name is
   treated differently, so nothing is revealed. (Evicting unknown names only was rejected: under a spray,
-  "still locked" would reveal a real name.)
-- [ ] S4: `RawQuery = ""`; `allCreators` wants flag 0 and an exact length; content type only
+  "still locked" would reveal a real name.) Done: the full-table check comes before the per-name check and
+  before bcrypt, `fail` adds no name at the cap, one message for both refusals.
+- [x] S4: `RawQuery = ""`; `allCreators` wants flag 0 and an exact length; content type only
   `application/grpc-web[-text][+proto]`. The controller build at a7d19c0 registers only the `proto` codec
   (grpc's, and istio's replacement under the same name), so no bypass exists today; the pin keeps that true.
-  It gates every proxied RPC: first check what the vendored client and the smoke send.
-- [ ] S5.1: `userFrom` refuses an empty issuer (the stated trigger is unreachable; a hand-written legacy GitHub
+  It gates every proxied RPC: first check what the vendored client and the smoke send (both
+  `application/grpc-web+proto`). Done, with media-type parameters stripped and header values cloned.
+- [x] S5.1: `userFrom` refuses an empty issuer (the stated trigger is unreachable; a hand-written legacy GitHub
   block without a client id is the one way in). S7: `Authz` on the GET, with the nil guard.
-- [ ] C1: `keepUntilExpired` drops the lead through `set(false, "")` (synchronous, logged). C2: `work` re-checks
+- [x] C1: `keepUntilExpired` drops the lead through `set(false, "")` (synchronous, logged). C2: `work` re-checks
   `s.leader` when it sets `StateRunning`. Tests for both.
-- [ ] B5: `KeepRetired` pre-seeded to 1 so an explicit 0 holds. B11: count only the title POST (both branches).
-- [ ] O1: README says `kagent-pwa --config …`; stray arguments are an error.
+- [x] B5: `KeepRetired` pre-seeded to 1 so an explicit 0 holds. B11: count only the title POST (both branches).
+- [x] O1: README says `kagent-pwa --config …`; stray arguments are an error.
 
 ### D. Chart and docs
 - [x] O4 (live, done in 0.1.28): drop the two "current title" phrases from the titler Agent's prompt (live on linode; 0.1.27 missed it).
-- [ ] O3: `fail` on titler + several replicas + `rbac.create: false`.
-- [ ] O2: `proxy-body-size: "16m"` in the default nginx annotations.
-- [ ] S6: the Service's metrics port only when `service.type` is ClusterIP; fix the `metrics.go` comment,
+- [x] O3: `fail` on titler + several replicas + `rbac.create: false`.
+- [x] O2: `proxy-body-size: "16m"` in the default nginx annotations.
+- [x] S6: the Service's metrics port only when `service.type` is ClusterIP; fix the `metrics.go` comment,
   `NOTES.txt` and the `values.yaml` comment.
-- [ ] README: `titling_off` has no `Retry-After`.
+- [x] README: `titling_off` has no `Retry-After`.
+
+### E. Second round: the audit's addendum on 0.1.28 (2026-12-13)
+The auditor accepted every refutation and added three findings and notes on C and D.
+- [x] A1 (real, Low; needs two tabs, since OAuth sign-in reloads the page): `authorizedFetch` treats any
+  stored OAuth session as the one that sent the request, so an old request's 401 is replayed under a new
+  session's token, and a failed refresh or retry signs the new session out. Each sign-in gets a `session` id,
+  kept across refreshes; a 401 acts only when the stored session is the one that sent it. `auth:check` cases
+  for oauth→oauth, local→oauth and a re-login during the refresh.
+- [x] A2 (real, harmless): the epoch check again after `res.json()` in `poll` and `ask`, and in `ask`'s catch.
+- [x] A3 (refuted): `onPointerDown` instead of `onMouseDown` on the preset chips. Probed in Chromium and
+  WebKit: `mousedown` prevention keeps the focus with touch and mouse in both; `pointerdown` prevention loses
+  it on WebKit touch. No change; one smoke check pins the tap.
+- [x] C4.1 (reverses "not doing"): `Close()` when the titler's `Run` returns. The Lease is released at
+  SIGTERM, so turns still running overlap the next leader for up to 10 s.
+- Notes taken into C and D: S1 full-table check before bcrypt and a hard cap in `fail`; S4 header clone and
+  media-type parameters; B5's four config cases; S6 also gates `NOTES.txt`.
+- C1 can happen on linode (the elector runs with one replica): first in C.
 
 ### Order, versions, verification
-- A, B and O4 shipped together as 0.1.28 (one commit). C and the rest of D: one commit and one chart patch
-  version each. Each: `make test` and the new unit tests named above.
+- A, B and O4 shipped together as 0.1.28 (one commit). E, C and the rest of D: 0.1.29, two commits (app,
+  then chart and docs). `make test`, the new unit tests, and the browser smoke once.
 
 ### Not doing
 - B4 (StrictMode): development React only, and OAuth cannot finish under `npm run dev`. B10.3: `??` matches
   kagent's nil-only default; `||` would not. S5.2: the library refuses the rule at start. bcrypt 72 bytes:
   x/crypto already errors.
 - C3: skew needs >10 s between nodes and steals once, not every tick; the failed-renew drop is deliberate and
-  safe. (Its fixes 2 and 3 must land together or the lead is never given up.) C4: `Close()` on shutdown changes
-  nothing within the 10 s exit; clearing `u.chat` re-finds the same chat.
+  safe. (Its fixes 2 and 3 must land together or the lead is never given up.) C4.2, C4.3: a follower's
+  leftover jobs are bounded, and clearing `u.chat` re-finds the same chat. (C4.1, `Close()` on shutdown, was
+  here too and was wrong: see E.)
+- A3 (second round): refuted by the engine probe.
+- A tab that follows a sign-out or account switch made in another tab (a `storage` listener). Without it such
+  a tab sends its next click under the new account, with or without A1. Its own item if two accounts ever
+  share a browser.
 - S6 `user` label: the series exists only while that user has a job waiting; the README documents it.
 
 ### Separate round
@@ -823,3 +847,23 @@ fields). The titler Agent's live prompt still has both "current title" phrases.
 - The per-finding record is the response document (untracked, next to the findings document).
 - Open: batch C (S1 as decided above), D (O3, O2, S6, the README line), the kagent stub sync.
 
+
+### Review (0.1.29: the second round, batch C, batch D)
+- Done as planned, two commits (app; chart and docs). Beyond the plan's wording: a refresh that is granted
+  after a new sign-in landed no longer saves the old session's tokens over it (`auth.ts` re-reads before
+  saving); the Secret read and write share one `authorized()` helper; the README states the full-table
+  sign-in behaviour and that the titler needs `rbac.create` with several replicas.
+- Verified: `go vet`, `go test ./...`, and every new Go test fails on the 0.1.28 source (the throttle test
+  with only the new `maxNames` constant supplied, where it shows the table emptied by the spray); `auth:check` 22
+  (eight of the eleven new ones fail on the 0.1.28 `auth.ts`), `egress:check` 55, `agents:check` 26;
+  `tsc -b`; the binary refuses `serve --config x` with exit 2; `helm lint` and renders for ClusterIP,
+  NodePort, LoadBalancer, Ingress, and the titler with and without `rbac.create`; with the live linode values
+  the render differs from 0.1.28 only in version labels and a checksum; the browser smoke, 267 checks, all passed (two new: a tap on a preset with the When field focused saves once and keeps the focus).
+- Not verified: the OAuth paths in a real browser (stubs only). GitHub sign-in and a token refresh on the
+  live 0.1.28 were still unconfirmed when this was written (the pod's log covered 20 minutes, one user, no
+  errors): check after an hour of use, before or right after deploying 0.1.29. A3 on a real iPhone (WebKit on
+  Linux only).
+- Mixed versions in one browser: a tab still running the 0.1.28 page drops the `session` id when it refreshes
+  the token. A request a 0.1.29 tab has out at that moment, if it gets a 401, is returned as it is (one failed
+  request, no sign-out); the next one works. Gone once every tab has reloaded.
+- Open: the kagent stub sync (its own round).

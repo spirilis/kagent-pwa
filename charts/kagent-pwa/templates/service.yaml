@@ -18,9 +18,15 @@ spec:
       {{- if and .Values.service.nodePort (has .Values.service.type (list "NodePort" "LoadBalancer")) }}
       nodePort: {{ .Values.service.nodePort }}
       {{- end }}
+    {{- /*
+    /metrics needs no sign-in. A ClusterIP keeps it inside the cluster; a NodePort or LoadBalancer would put it
+    on every node or on an external address, so there the Service does not carry it (scrape the pods).
+    */}}
+    {{- if eq .Values.service.type "ClusterIP" }}
     - name: metrics
       port: {{ .Values.service.metricsPort }}
       targetPort: metrics
       protocol: TCP
+    {{- end }}
   selector:
     {{- include "kagent-pwa.selectorLabels" . | nindent 4 }}

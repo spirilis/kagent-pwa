@@ -90,7 +90,11 @@
 {{- end }}
 
   In-cluster address: http://{{ $fullname }}.{{ $ns }}.svc:{{ .Values.service.port }}/ui/
+{{- if eq .Values.service.type "ClusterIP" }}
   Metrics: http://{{ $fullname }}.{{ $ns }}.svc:{{ .Values.service.metricsPort }}/metrics
+{{- else }}
+  Metrics: each pod's :9090/metrics (not on a {{ .Values.service.type }} Service: the endpoint needs no sign-in)
+{{- end }}
 {{- if eq .Values.service.type "ClusterIP" }}
   Local access:
     kubectl -n {{ $ns }} port-forward svc/{{ $fullname }} 8080:{{ .Values.service.port }}
