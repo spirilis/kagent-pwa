@@ -4,6 +4,7 @@
 import { create, type JsonObject } from '@bufbuild/protobuf'
 import { timestampDate, type Timestamp } from '@bufbuild/protobuf/wkt'
 import { StructuredObjectSchema, type StructuredObject } from './gen/kagent/api/v1/common_pb'
+import { randomId } from './kagent/randomId'
 
 export const API_VERSION = 'api.kagent.dev/v1alpha3'
 
@@ -64,10 +65,18 @@ export interface AgentTemplateSpec {
   [k: string]: unknown
 }
 
+/** An agent's reference to an egress policy. kagent defaults group and kind to an api.kagent.dev EgressPolicy;
+ * a reference to another kind selects no policy, and names are unique across kinds. */
+export interface EgressPolicyRef {
+  name: string
+  group?: string
+  kind?: string
+}
+
 export interface AgentSpec {
   template: { inline?: AgentTemplateSpec; ref?: { name: string } }
   harnessRef?: { name: string }
-  egressPolicyRefs?: { name: string }[]
+  egressPolicyRefs?: EgressPolicyRef[]
   workspace?: { repositories?: { url?: string; [k: string]: unknown }[] }
   [k: string]: unknown
 }
@@ -141,7 +150,24 @@ export function relTime(d: Date | undefined, now = Date.now()): string {
   return d.toLocaleDateString()
 }
 
+/**
+ * Every page of one of kagent's lists (100 a page, 20 pages at most, as the chat list reads them). A single
+ * page silently drops the rest, and the lists cover every namespace before the app's own is picked out.
+ */
+export async function everyPage<T>(read: (page: { limit: number; pageToken: string }) => Promise<{ items: T[]; next?: string }>): Promise<T[]> {
+  const out: T[] = []
+  let pageToken = ''
+  for (let i = 0; i < 20; i++) {
+    const r = await read({ limit: 100, pageToken })
+    out.push(...r.items)
+    pageToken = r.next ?? ''
+    if (!pageToken) break
+  }
+  return out
+}
+
 /** "namespace/name". */
 export const refKey = (r: { namespace?: string; name?: string } | undefined) => (r ? `${r.namespace ?? ''}/${r.name ?? ''}` : '')
 
-export const newRequestId = () => crypto.randomUUID()
+/** Not crypto.randomUUID: that is missing on plain http from anywhere but localhost (a phone on the LAN). */
+export const newRequestId = () => randomId()

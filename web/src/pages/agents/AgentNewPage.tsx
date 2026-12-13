@@ -9,7 +9,7 @@ import { TopBar, useShell } from '../../components/Layout'
 import { useWrite } from '../../hooks'
 import type { AgentCR, AgentSpec, AgentTemplateSpec } from '../../kagentApi'
 import { DestinationsEditor } from '../egress/PolicyForm'
-import { draftIssues, emptyDestination, usePolicies, type PolicyDraft } from '../egress/egress'
+import { draftIssues, emptyDestination, isEgressPolicyRef, usePolicies, type PolicyDraft } from '../egress/egress'
 import { Problem } from '../tools/ServerNewPage'
 import { updateAgentWith, useAgent, useTemplates } from '../tools/tools'
 import { TemplateFields } from './TemplateFields'
@@ -78,7 +78,10 @@ function AgentForm({ existing }: { existing?: AgentCR }) {
   const [picked, setPicked] = useState(existing ? existing.spec.template.ref?.name ?? INLINE : params.get('template') ?? '')
   const [own, setOwn] = useState<TemplateDraft>(() => loaded?.draft ?? emptyTemplate())
   const [pickedHarness, setHarness] = useState('')
-  const [uses, setUses] = useState<string[]>(() => (existing?.spec.egressPolicyRefs ?? []).map((r) => r.name))
+  // The picker manages EgressPolicy references only. One to another kind is saved unchanged, and its name
+  // cannot be picked as a policy too (kagent keeps names unique across kinds).
+  const [uses, setUses] = useState<string[]>(() => (existing?.spec.egressPolicyRefs ?? []).filter(isEgressPolicyRef).map((r) => r.name))
+  const otherRefs = (existing?.spec.egressPolicyRefs ?? []).filter((r) => !isEgressPolicyRef(r)).map((r) => r.name)
   const [withNew, setWithNew] = useState(false)
   const [policy, setPolicy] = useState<PolicyDraft>(() => ({ name: '', namespace: ns, destinations: [emptyDestination()] }))
   const [tried, setTried] = useState(false)
@@ -108,7 +111,7 @@ function AgentForm({ existing }: { existing?: AgentCR }) {
   if (badName) problems.name = badName
   if (!template) problems.template = 'Choose a template, or None.'
   if (!harness) problems.harness = 'Choose a harness.'
-  if (uses.length + (withNew ? 1 : 0) > MAX.egressPolicies) problems.egress = `Use at most ${MAX.egressPolicies} egress policies.`
+  if (uses.length + otherRefs.length + (withNew ? 1 : 0) > MAX.egressPolicies) problems.egress = `Use at most ${MAX.egressPolicies} egress policies.`
   const shown = tried ? problems : {}
   const issues = withNew ? draftIssues(newPolicy, true, true) : undefined
   const count = Object.keys(problems).length + (issues?.count ?? 0)
@@ -205,7 +208,11 @@ function AgentForm({ existing }: { existing?: AgentCR }) {
           <div className="chips" role="group" aria-labelledby="agent-egress">
             {[...policies, ...uses.filter((n) => !policies.includes(n))].map((n) => {
               const on = uses.includes(n)
-              return <button key={n} type="button" className="chip te-chip chip-wrap" aria-pressed={on} onClick={() => setUses(on ? uses.filter((x) => x !== n) : [...uses, n])}>{n}</button>
+              return (
+                <button key={n} type="button" className="chip te-chip chip-wrap" aria-pressed={on} disabled={otherRefs.includes(n)}
+                  title={otherRefs.includes(n) ? 'This agent already uses another kind of reference with this name' : undefined}
+                  onClick={() => setUses(on ? uses.filter((x) => x !== n) : [...uses, n])}>{n}</button>
+              )
             })}
             {!existing && <button type="button" className="chip te-chip" aria-pressed={withNew} onClick={() => setWithNew(!withNew)}>+ New policy</button>}
           </div>

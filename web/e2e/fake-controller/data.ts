@@ -301,6 +301,14 @@ function seedResources(): void {
     egressPolicy("platform", "package-mirrors", {
       destinations: [{ origin: "https://registry.npmjs.org" }, { origin: "https://pypi.org" }],
     }),
+    // Another namespace's policy with the name, and the typed-in Secret name, of the one the browser smoke makes
+    // in kagent: its page must leave kagent's smoke-typed-userui-manual alone.
+    egressPolicy(OTHER_NAMESPACE, "smoke-typed", {
+      destinations: [{
+        origin: "https://api.typed.example.com",
+        rules: [{ header: "Authorization", secretKeyRef: { name: "smoke-typed-userui-manual", key: "api.typed.example.com.authorization" } }],
+      }],
+    }),
   ]) state.egressPolicies.set(refKey(p.metadata.namespace, p.metadata.name), p);
 
   for (const a of [

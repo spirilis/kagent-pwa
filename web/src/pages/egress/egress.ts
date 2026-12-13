@@ -3,9 +3,9 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api'
 import { EgressPolicyService } from '../../gen/kagent/api/v1/egress_policies_pb'
-import { API_VERSION, condition, unwrap, wrap, type AgentCR, type EgressDestination, type EgressPolicyCR, type EgressRule } from '../../kagentApi'
+import { API_VERSION, condition, unwrap, wrap, type AgentCR, type EgressDestination, type EgressPolicyCR, type EgressPolicyRef, type EgressRule } from '../../kagentApi'
 import { rpc } from '../../rpc'
-import { labelProblem, subdomainProblem } from '../tools/tools'
+import { KAGENT_GROUP, labelProblem, subdomainProblem } from '../tools/tools'
 
 const svc = () => rpc(EgressPolicyService)
 
@@ -28,8 +28,13 @@ export function usePolicy(namespace: string, name: string) {
   })
 }
 
+/** Whether an agent's reference selects an EgressPolicy: an omitted group and kind mean one (as kagent reads
+ * them). A reference to another kind may carry a policy's name without selecting it. */
+export const isEgressPolicyRef = (r: EgressPolicyRef) =>
+  (r.group ?? KAGENT_GROUP) === KAGENT_GROUP && (r.kind ?? 'EgressPolicy') === 'EgressPolicy'
+
 export const refersTo = (a: AgentCR, p: { namespace?: string; name: string }) =>
-  a.metadata.namespace === p.namespace && (a.spec.egressPolicyRefs ?? []).some((r) => r.name === p.name)
+  a.metadata.namespace === p.namespace && (a.spec.egressPolicyRefs ?? []).some((r) => r.name === p.name && isEgressPolicyRef(r))
 
 // ---------- draft ----------
 
@@ -201,7 +206,12 @@ export function resourceFromDraft(d: PolicyDraft, existing?: EgressPolicyCR): Eg
 
 // ---------- validation (kagent's rules) ----------
 
-export const LIMITS = { destinations: 64, rules: 16, origin: 270, header: 256, prefix: 256, audiences: 16, audience: 512, minExp: 300, maxExp: 3600, providerName: 253, providerPath: 512, typedValues: 64 }
+export const LIMITS = {
+  destinations: 64, rules: 16, origin: 270, header: 256, prefix: 256, audiences: 16, audience: 512, minExp: 300, maxExp: 3600,
+  providerName: 253, providerPath: 512, typedValues: 64,
+  /** A policy with typed-in values: its Secret's name (the policy's plus the suffix) must fit in 253 (the server's manualsecret.MaxPolicyName). */
+  typedPolicyName: 253 - manualSecretName('').length,
+}
 const LABEL = '[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
 const PORT = '(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?'
 const ORIGIN = new RegExp(`^https?://(\\*\\.(${LABEL}\\.)+|(${LABEL}\\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?${PORT}$`)
@@ -213,6 +223,10 @@ const HEADER_TOKEN = /^[!#$%&'*+.^_|~0-9A-Za-z-]+$/
 // Tab is allowed; every other control character is not.
 // eslint-disable-next-line no-control-regex
 const PREFIX_TEXT = /^[^\x00-\x08\x0a-\x1f\x7f]*$/
+// A typed-in value: no control character at all, tab included. The egress gateway refuses to send one, and the
+// agent's request fails instead (the server's manualsecret.checkInput).
+// eslint-disable-next-line no-control-regex
+const VALUE_CONTROL = /[\x00-\x1f\x7f]/
 export const BLOCKED_HEADERS = ['host', 'connection', 'content-length', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'keep-alive', 'proxy-authorization', 'proxy-authenticate', 'cookie']
 export const RESERVED_AUDIENCE = 'kagent-runtime'
 export const isWildcard = (origin: string) => origin.includes('*')
@@ -280,7 +294,11 @@ export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false
   const repeated = origins.find((o, i) => origins.indexOf(o) !== i)
   if (repeated) policy.push(`${repeated} is listed twice.`)
   // One Secret holds every typed-in value (the server's manualsecret.MaxKeys).
-  if (new Set(manualKeys(d).values()).size > LIMITS.typedValues) policy.push(`Use at most ${LIMITS.typedValues} typed-in values in one policy.`)
+  const typed = new Set(manualKeys(d).values()).size
+  if (typed > LIMITS.typedValues) policy.push(`Use at most ${LIMITS.typedValues} typed-in values in one policy.`)
+  if (typed > 0 && d.name.trim().length > LIMITS.typedPolicyName) {
+    policy.push(`A policy with typed-in values can have a name of at most ${LIMITS.typedPolicyName} characters.`)
+  }
 
   const destinations: Record<number, string[]> = {}
   const rules: Record<number, string[]> = {}
@@ -297,8 +315,7 @@ export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false
       const rp = rule.credential === 'manual' ? ruleProblems({ ...rs[j], secretKeyRef: undefined }) : ruleProblems(rs[j])
       if (rule.credential === 'manual') {
         if (!rule.value && !rule.storedKey) rp.push('Enter the value.')
-        // eslint-disable-next-line no-control-regex
-        if (/[\r\n\x00]/.test(rule.value)) rp.push("The value can't contain line breaks.")
+        if (VALUE_CONTROL.test(rule.value)) rp.push("The value can't contain line breaks, tabs or other control characters.")
         if (rule.value.length > 16384) rp.push('The value is too long.')
       }
       const h = rs[j].header.toLowerCase()
@@ -331,26 +348,44 @@ export interface SaveResult {
 }
 
 /**
+ * What a save writes to the policy's typed-in Secret, or null when it writes nothing: every key the rules
+ * reference, each once (rules may share one), and the values typed now. The server keeps these Secrets only in
+ * the app's namespace and its endpoint is addressed by policy name, so a policy of another namespace never
+ * writes one: a save of other-ns/foo would otherwise replace the Secret of <appNs>/foo. A value typed into
+ * such a policy is refused rather than dropped.
+ */
+export function secretWrite(d: PolicyDraft, existing: EgressPolicyCR | undefined, appNs: string): { keys: string[]; values: Record<string, string> } | null {
+  const name = d.name.trim()
+  const keys = manualKeys(d)
+  const values = typedValues(d, keys)
+  if (d.namespace.trim() !== appNs) {
+    if (Object.keys(values).length > 0) throw new Error(`Typed-in values are kept only for policies in ${appNs}.`)
+    return null
+  }
+  const hadManual = !!existing && (existing.spec.destinations ?? []).some((x) =>
+    destinationRules(x).some((r) => r.secretKeyRef?.name === manualSecretName(name)))
+  return keys.size > 0 || hadManual ? { keys: [...new Set(keys.values())], values } : null
+}
+
+/**
  * Saves the policy and the values typed into its "Enter value" rules. The Secret is owned by the policy, so
  * the policy must exist first: a new policy is created and then its Secret written; an existing one gets its
- * Secret first, so the updated rules never point at a key that is not there yet.
+ * Secret first, so the updated rules never point at a key that is not there yet. `appNs` is the namespace the
+ * server keeps typed-in values in (see secretWrite).
  */
-export async function savePolicy(d: PolicyDraft, existing?: EgressPolicyCR): Promise<SaveResult> {
+export async function savePolicy(d: PolicyDraft, appNs: string, existing?: EgressPolicyCR): Promise<SaveResult> {
   const res = resourceFromDraft(d, existing)
   const ref = { namespace: res.metadata.namespace ?? '', name: res.metadata.name }
   const body = { ref, resource: wrap('EgressPolicy', res) }
-  const keys = manualKeys(d)
-  const values = typedValues(d, keys)
-  const hadManual = !!existing && (existing.spec.destinations ?? []).some((x) =>
-    destinationRules(x).some((r) => r.secretKeyRef?.name === manualSecretName(ref.name)))
-  const writeSecret = () => api.putEgressSecret(ref.name, [...keys.values()], values)
+  const secret = secretWrite(d, existing, appNs)
+  const writeSecret = () => api.putEgressSecret(ref.name, ref.namespace, secret!.keys, secret!.values)
   if (existing) {
-    if (keys.size > 0 || hadManual) await writeSecret()
+    if (secret) await writeSecret()
     await svc().updateEgressPolicy(body)
     return ref
   }
   await svc().createEgressPolicy(body)
-  if (keys.size > 0) {
+  if (secret) {
     try {
       await writeSecret()
     } catch (secretError) {
@@ -361,8 +396,8 @@ export async function savePolicy(d: PolicyDraft, existing?: EgressPolicyCR): Pro
 }
 
 /** Which typed-in keys hold a value (for "set" / "missing" on the policy page). */
-export function useEgressSecret(policy: string, enabled: boolean) {
-  return useQuery({ queryKey: ['egressSecret', policy], queryFn: () => api.egressSecret(policy), enabled: enabled && !!policy })
+export function useEgressSecret(policy: string, namespace: string, enabled: boolean) {
+  return useQuery({ queryKey: ['egressSecret', namespace, policy], queryFn: () => api.egressSecret(policy, namespace), enabled: enabled && !!policy })
 }
 
 export const deletePolicy = (namespace: string, name: string) => svc().deleteEgressPolicy({ ref: { namespace, name } })
@@ -398,14 +433,29 @@ export function appliedState(a: AgentCR, p: { namespace?: string; name: string }
 /** Whether any rule holds a typed value not saved yet (that alone makes the form dirty). */
 export const hasTypedValues = (d: PolicyDraft) => d.destinations.some((x) => x.rules.some((r) => r.credential === 'manual' && !!r.value))
 
-/** After a save: typed values are gone from the form and each typed-in rule remembers its stored key. */
+/**
+ * After a save: typed values are gone from the form and each typed-in rule remembers its stored key. A rule
+ * that is no longer typed-in forgets its key: the save removed it from the Secret, or handed it to another
+ * rule, whose value it would read if it were switched back.
+ */
 export function afterSave(d: PolicyDraft): PolicyDraft {
   const keys = manualKeys(d)
   return {
     ...d,
     destinations: d.destinations.map((x) => ({
       ...x,
-      rules: x.rules.map((r) => (r.credential === 'manual' ? { ...r, value: '', storedKey: keys.get(r.id) ?? r.storedKey } : r)),
+      rules: x.rules.map((r) => (r.credential === 'manual' ? { ...r, value: '', storedKey: keys.get(r.id) ?? r.storedKey } : r.storedKey ? { ...r, storedKey: '' } : r)),
     })),
   }
 }
+
+/** What a draft would write as the policy's spec: two drafts with the same key differ in nothing a save sends,
+ * except typed values. */
+export const specKey = (d: PolicyDraft) => JSON.stringify(specFromDraft(d))
+
+/**
+ * The form after a newer copy of the policy arrives: `next` (the new copy) only while nothing in the form is
+ * unsaved. A value typed over a stored one leaves the spec as it was, so it is asked about on its own.
+ */
+export const reloadedDraft = (cur: PolicyDraft, base: PolicyDraft, next: PolicyDraft): PolicyDraft =>
+  specKey(cur) === specKey(base) && !hasTypedValues(cur) ? next : cur

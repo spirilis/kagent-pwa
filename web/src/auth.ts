@@ -138,6 +138,9 @@ export async function currentToken(allowCached = true): Promise<string | null> {
 
 // fetch with the bearer token; one 401 triggers a refresh and a retry, a second ends the session. A refresh
 // that gets no verdict (the server's sign-in store is down, or the network) answers 503 and keeps the sign-in.
+// A 401 speaks for the credential the request went out with: if a different one is stored by the time it
+// arrives (signed out and in again meanwhile), it neither ends that new session nor is the request sent again
+// under it.
 export async function authorizedFetch(input: string, init: RequestInit = {}): Promise<Response> {
   // Bodies are bytes or strings here (JSON, gRPC-Web frames), so the retry can send the same body again.
   const send = (token: string | null) => {
@@ -145,19 +148,24 @@ export async function authorizedFetch(input: string, init: RequestInit = {}): Pr
     if (token) headers.set('Authorization', `Bearer ${token}`)
     return fetch(input, { ...init, headers })
   }
-  let res = await send(await currentToken())
+  const sent = await currentToken()
+  let res = await send(sent)
   if (res.status === 401) {
     const c = loadCredentials()
-    if (c?.kind === 'oauth') {
+    if (c?.kind === 'oauth' && sent) {
       let t: string | null
       try {
-        t = await refresh(c.access)
+        // The token that failed, not the one stored now: another tab may have refreshed since, and then its
+        // token is used rather than the rotated refresh token being spent a second time.
+        t = await refresh(sent)
       } catch {
         return unavailable()
       }
       if (t) res = await send(t)
+      if (res.status === 401) signedOut()
+    } else if ((c ? (c.kind === 'oauth' ? c.access : c.token) : null) === sent) {
+      signedOut()
     }
-    if (res.status === 401) signedOut()
   }
   return res
 }

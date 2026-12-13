@@ -721,3 +721,105 @@ fake's 61 checks and `make ui-test` all pass. linode was only dry-run against: n
   fake reads the prompt only between `<chat>` and `</chat>`, which a unit test now pins to one occurrence each.
   The live model's behaviour is unverified until deployed.
 - Expect titles to be reworded more often: nothing anchors a new title to the old one now.
+
+
+## Round 28 — the GEMINI-NEON-FINDINGS.md audit, checked (2026-12-13) — A and B done in 0.1.28; C and D open
+Checked all 26 findings against the code, kagent (`feat/egress-authentications` a7d19c0) and substrate (df3a684).
+Every cited line exists as quoted. None of the 9 "High" is High on linode as the live values have it
+(`~/k8s/kagent-pwa/values-linode.yaml`: 1 replica, ClusterIP, Gateway, GitHub OAuth only, titler on; the repo's
+`deploy/` copy lacks `titler` and `credentialProviders`). Several claims are refuted and several proposed fixes
+are wrong or incomplete (noted per item). Items marked (live) can happen on linode today. apollo is out of
+scope (no substrate there).
+Linode, read 2026-12-13: kagent controller and CRDs a7d19c0, substrate df3a684 (the commits checked against),
+kagent-pwa 0.1.27 — so the PWA's vendored client (5844fc1) is already behind the controller it talks to. 1 pod,
+no restarts, no lease warnings. 9 agents, 2 templates, 4 policies, all in `kagent`: no dotted names, no shared
+keys, no prefixes, no same-named policy in a second namespace, no ref with group/kind (the CRD has both
+fields). The titler Agent's live prompt still has both "current title" phrases.
+
+### A. Egress (wrong data or a blocked save)
+- [x] S3 (Medium, live with a typed URL): a policy opened at `/egress/<other-ns>/<name>` writes `<appNs>/<name>-userui-manual`. Guard in
+  `savePolicy` (no Secret write unless the policy is in the app namespace) and in `PolicyDetail`; the PUT body
+  carries the namespace and the server refuses a mismatch (a missing one means the app namespace: an installed
+  PWA may run an older bundle). The audit's `manualEnabled` one-liner does not stop the write.
+- [x] B1 (Medium, live): `manualsecret.checkPolicy` takes a DNS subdomain up to 239 chars; the form checks ≤239 when a
+  rule is typed-in. (The name is in no label, so 63 does not apply.)
+- [x] B2 (live): send each key once; `afterSave` drops `storedKey` from rules that are no longer "Enter value"
+  (else the dedupe makes rule A silently read rule B's value; dropping it on the chip change would make a
+  mis-tap force a retype). `egress:check` asserts the PUT payload.
+- [x] B6 (live, needs a second writer): `&& !hasTypedValues(cur)` in the reload effect.
+- [x] B8 (live): typed values refuse `[\x00-\x1f\x7f]` in Go and TS (substrate's `sanitizeSecret`; tab included — the
+  audit's `PREFIX_TEXT` range lets tab through).
+- [x] B7 (live): a hint under Prefix ("added as typed, include the space: `Bearer `"). The placeholder stays.
+- [x] B9: keep an existing ref's `group`/`kind` in `overlayAgentSpec`; `refersTo` only counts EgressPolicy refs
+  (as upstream 4af86b82).
+
+### B. Sign-in and session (browser)
+- [x] S2 (live: up to 3 min of 401 polls after sign-out; no data crosses accounts): `resetTitler()` on both
+  sign-out paths (timers tracked, a generation counter for an `ask` in flight), and the poll stops on 401. Read,
+  not run: with local login, a tokenless poll's late 401 reaches `signedOut()`, which clears the credentials a new
+  sign-in just saved. Queued drafts are removed on explicit sign-out only.
+- [x] B3: `authorizedFetch` passes the token it sent to `refresh`.
+- [x] B10.1 `randomId()` for `newRequestId` and the queue id. B10.2 `WhenEditor` skips a commit equal to the one
+  in flight (a bare `isPending` guard would drop a preset tap). B10.4 lists follow `nextPageToken` (the template
+  "unused" check depends on it). B10.5 seed `['info']` in `check()`.
+
+### C. Server hardening (Go)
+- [ ] S1 (local login only; linode has none): on overflow drop expired entries first. **Decided
+  (2026-12-13): when 10k live names remain, refuse every sign-in with 429 until entries expire.** No name is
+  treated differently, so nothing is revealed. (Evicting unknown names only was rejected: under a spray,
+  "still locked" would reveal a real name.)
+- [ ] S4: `RawQuery = ""`; `allCreators` wants flag 0 and an exact length; content type only
+  `application/grpc-web[-text][+proto]`. The controller build at a7d19c0 registers only the `proto` codec
+  (grpc's, and istio's replacement under the same name), so no bypass exists today; the pin keeps that true.
+  It gates every proxied RPC: first check what the vendored client and the smoke send.
+- [ ] S5.1: `userFrom` refuses an empty issuer (the stated trigger is unreachable; a hand-written legacy GitHub
+  block without a client id is the one way in). S7: `Authz` on the GET, with the nil guard.
+- [ ] C1: `keepUntilExpired` drops the lead through `set(false, "")` (synchronous, logged). C2: `work` re-checks
+  `s.leader` when it sets `StateRunning`. Tests for both.
+- [ ] B5: `KeepRetired` pre-seeded to 1 so an explicit 0 holds. B11: count only the title POST (both branches).
+- [ ] O1: README says `kagent-pwa --config …`; stray arguments are an error.
+
+### D. Chart and docs
+- [x] O4 (live, done in 0.1.28): drop the two "current title" phrases from the titler Agent's prompt (live on linode; 0.1.27 missed it).
+- [ ] O3: `fail` on titler + several replicas + `rbac.create: false`.
+- [ ] O2: `proxy-body-size: "16m"` in the default nginx annotations.
+- [ ] S6: the Service's metrics port only when `service.type` is ClusterIP; fix the `metrics.go` comment,
+  `NOTES.txt` and the `values.yaml` comment.
+- [ ] README: `titling_off` has no `Retry-After`.
+
+### Order, versions, verification
+- A, B and O4 shipped together as 0.1.28 (one commit). C and the rest of D: one commit and one chart patch
+  version each. Each: `make test` and the new unit tests named above.
+
+### Not doing
+- B4 (StrictMode): development React only, and OAuth cannot finish under `npm run dev`. B10.3: `??` matches
+  kagent's nil-only default; `||` would not. S5.2: the library refuses the rule at start. bcrypt 72 bytes:
+  x/crypto already errors.
+- C3: skew needs >10 s between nodes and steals once, not every tick; the failed-renew drop is deliberate and
+  safe. (Its fixes 2 and 3 must land together or the lead is never given up.) C4: `Close()` on shutdown changes
+  nothing within the 10 s exit; clearing `u.chat` re-finds the same chat.
+- S6 `user` label: the series exists only while that user has a job waiting; the README documents it.
+
+### Separate round
+- Stub drift: the pin 5844fc1 is on no branch (the fork was rewritten; reflog only), so `make sync-go` breaks
+  once it is pruned. A sync to a7d19c0 changes `useConversation`/`hitl` behaviour and adds `UpgradeSession`
+  (not in the proxy allowlist): its own round with the full smoke.
+
+### Review (0.1.28: batches A and B, and O4)
+- Done as planned. Beyond the plan's wording: B7's hint shows only while the prefix does not end in white
+  space; an agent's switch for a policy is disabled, with the reason, when a ref of another kind holds the
+  name; a rule that cannot be saved (another namespace, or no Secret access) no longer says "Saved to the
+  Secret … when you save".
+- Found while checking, fixed here: a tokenless request's late 401 could clear a new sign-in (`auth.ts`); a
+  rule switched away from "Enter value" kept a stale `storedKey`.
+- Verified: `go vet`, `go test ./...`; `egress:check` 55, `agents:check` 26, new `auth:check` 11 (its three new
+  behaviours fail on the 0.1.27 `auth.ts`); `tsc -b`; `helm lint`, and `helm template` with the live values
+  renders the fixed titler prompt; the browser smoke, all passed, with new sections for a policy in another
+  namespace, a dotted policy name, the prefix hint, and the title poll ending at sign-out.
+- Not verified: OAuth refresh paths in a browser (stubs only; the smoke signs in with a local user); ids on a
+  real plain-HTTP origin (no `crypto.randomUUID` is left in `web/src` outside generated code).
+- Compatibility: a 0.1.28 page still cached in a browser cannot save typed-in values against a server rolled
+  back to 0.1.27. Reload after a rollback.
+- The per-finding record is the response document (untracked, next to the findings document).
+- Open: batch C (S1 as decided above), D (O3, O2, S6, the README line), the kagent stub sync.
+

@@ -9,7 +9,7 @@ import {
   type ScheduledRunConfig,
 } from '../../gen/kagent/api/v1/scheduled_runs_pb'
 import { useAppNamespace } from '../../api'
-import { newRequestId } from '../../kagentApi'
+import { everyPage, newRequestId } from '../../kagentApi'
 import { rpc } from '../../rpc'
 
 const svc = () => rpc(ScheduledRunService)
@@ -19,7 +19,10 @@ export function useSchedules() {
   const ns = useAppNamespace()
   return useQuery({
     queryKey: ['schedules'],
-    queryFn: async () => (await svc().listScheduledRuns({ page: { limit: 100 } })).scheduledRuns,
+    queryFn: () => everyPage(async (page) => {
+      const r = await svc().listScheduledRuns({ page })
+      return { items: r.scheduledRuns, next: r.page?.nextPageToken }
+    }),
     select: (all) => all.filter((r) => r.agent?.namespace === ns),
     refetchInterval: 30_000,
   })

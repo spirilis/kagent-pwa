@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/spirilis/kagent-pwa/internal/identity"
@@ -144,9 +145,33 @@ func TestPutRefuses(t *testing.T) {
 		"stray value":   {"github-api", []string{"a"}, map[string]string{"a": "1", "b": "2"}},
 		"empty value":   {"github-api", []string{"a"}, map[string]string{"a": ""}},
 		"header inject": {"github-api", []string{"a"}, map[string]string{"a": "x\r\nEvil: 1"}},
+		// The egress gateway refuses any control character, so none is stored.
+		"tab":            {"github-api", []string{"a"}, map[string]string{"a": "x\ty"}},
+		"DEL":            {"github-api", []string{"a"}, map[string]string{"a": "x\x7fy"}},
+		"long policy":    {strings.Repeat("a", MaxPolicyName+1), []string{"a"}, map[string]string{"a": "1"}},
+		"upper policy":   {"GitHub", []string{"a"}, map[string]string{"a": "1"}},
+		"dot-led policy": {".github", []string{"a"}, map[string]string{"a": "1"}},
+		"empty label":    {"api..github", []string{"a"}, map[string]string{"a": "1"}},
 	} {
-		if _, err := s.Put(ctx, c.policy, c.keys, c.values, eric); err == nil {
-			t.Errorf("%s: accepted", name)
+		if _, err := s.Put(ctx, c.policy, c.keys, c.values, eric); !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrPolicyNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// kagent takes a DNS subdomain for an EgressPolicy name: dots, and up to 253 characters less the suffix.
+func TestPolicyNameIsASubdomain(t *testing.T) {
+	s, f := newStore()
+	ctx := context.Background()
+	long := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", MaxPolicyName-192)
+	for _, name := range []string{"api.github", "a.b-c.d0", long} {
+		f.policies[name] = "uid-" + name[:1]
+		st, err := s.Put(ctx, name, []string{"k"}, map[string]string{"k": "v \u00e9"}, eric)
+		if err != nil || st.Name != name+Suffix || len(st.Name) > 253 {
+			t.Errorf("%.20s…: %+v %v", name, st, err)
+		}
+		if got, err := s.Get(ctx, name); err != nil || !got.Exists {
+			t.Errorf("get %.20s…: %+v %v", name, got, err)
 		}
 	}
 }

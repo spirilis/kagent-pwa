@@ -15,6 +15,7 @@ import { reducedMotion, useSwipe } from '../../components/useSwipe'
 import { useConversation } from '../../kagent/hooks/useConversation'
 import type { PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
 import type { ConversationMessage, ConversationPart } from '../../kagent/conversation/types'
+import { randomId } from '../../kagent/randomId'
 import { useDictation, withSpoken } from '../../kagent/useDictation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
@@ -569,9 +570,24 @@ function Composer({ busy, waiting, onSend, onStop, onJump }: {
 
 interface Queued { id: string; text: string }
 
+const QUEUE_PREFIX = 'kagent-pwa.queue.'
+
+/** Removes every chat's queued messages from this browser: on sign-out, so unsent text is not left for
+ * whoever uses it next. (A session that merely ran out keeps them: the same person signs back in.) */
+export function clearQueuedMessages() {
+  try {
+    for (let i = localStorage.length - 1; i >= 0; i--) {
+      const k = localStorage.key(i)
+      if (k?.startsWith(QUEUE_PREFIX)) localStorage.removeItem(k)
+    }
+  } catch {
+    // Private mode: nothing was kept.
+  }
+}
+
 /** The chat's queued messages, oldest first, kept in this browser (a reload or a woken phone keeps them). */
 function useQueue(session: string) {
-  const key = `kagent-pwa.queue.${session}`
+  const key = `${QUEUE_PREFIX}${session}`
   const [items, setItems] = useState<Queued[]>(() => {
     try {
       const v: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
@@ -591,7 +607,7 @@ function useQueue(session: string) {
   return {
     items,
     add: (text: string, front = false) => setItems((xs) => {
-      const q = { id: crypto.randomUUID(), text }
+      const q = { id: randomId(), text }
       return front ? [q, ...xs] : [...xs, q]
     }),
     remove: (id: string) => setItems((xs) => xs.filter((q) => q.id !== id)),

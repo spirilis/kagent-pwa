@@ -1,6 +1,9 @@
 // The Secret keys of typed-in egress credentials, over several rules and destinations, and credential providers:
 // npm run egress:check (also part of `make test`). Exits non-zero on a failure.
-import { manualKeys, newPolicyRequest, specFromDraft, draftFromPolicy, draftIssues, emptyRule, type PolicyDraft, type RuleDraft } from '../src/pages/egress/egress'
+import {
+  afterSave, manualKeys, newPolicyRequest, reloadedDraft, secretWrite, specFromDraft, draftFromPolicy, draftIssues, emptyRule, LIMITS,
+  type PolicyDraft, type RuleDraft,
+} from '../src/pages/egress/egress'
 let fails = 0
 const ok = (c: boolean, what: string) => { console.log(`${c ? 'PASS' : 'FAIL'} ${what}`); if (!c) fails++ }
 const rule = (header: string, over: Partial<RuleDraft> = {}): RuleDraft => ({ ...emptyRule(true), header, value: 'v', ...over })
@@ -71,4 +74,73 @@ for (const [name, path, want] of [
 }
 const wild = draftIssues(draft([['https://*.example.com', [rule('Authorization', { credential: 'provider', value: '', providerName: 'vault.example.com', providerPath: 't' })]]]), false)
 ok(Object.values(wild.destinations).flat().some((x) => x.includes('wildcard')), 'a provider rule on a wildcard origin is refused')
+
+// ---------- what a save writes to the typed-in Secret ----------
+type CR = Parameters<typeof draftFromPolicy>[0]
+const manualRef = (k: string, header: string) => ({ header, secretKeyRef: { name: 'p-userui-manual', key: k } })
+const cr = (namespace: string, rules: object[]): CR => ({ metadata: { name: 'p', namespace }, spec: { destinations: [{ origin: 'https://api.x.com', rules }] } } as CR)
+const said = (f: () => unknown) => { try { f(); return '' } catch (e) { return String(e) } }
+
+// Rules that share a stored key: the key is sent once (the server refuses a key listed twice).
+const sharedCR = cr('kagent', [manualRef('shared', 'Authorization'), manualRef('shared', 'X-Key')])
+const sharedWrite = secretWrite(draftFromPolicy(sharedCR), sharedCR, 'kagent')
+same(sharedWrite, { keys: ['shared'], values: {} }, 'two rules on one stored key send the key once')
+const typedWrite = secretWrite(d, undefined, 'kagent')
+ok(typedWrite?.keys.length === 6 && new Set(typedWrite.keys).size === 6 && Object.keys(typedWrite.values).length === 6, 'six typed rules send six keys and six values')
+same(secretWrite(draft([['https://a.example', [rule('X-Key', { credential: 'secret', value: '', secretName: 's', secretKey: 'k' })]]]), undefined, 'kagent'), null, 'no typed-in rule, now or before: nothing is written')
+const emptied = secretWrite(draft([['https://api.x.com', [rule('X-Key', { credential: 'secret', value: '', secretName: 's', secretKey: 'k' })]]]), sharedCR, 'kagent')
+same(emptied, { keys: [], values: {} }, 'the last typed-in rule removed: the Secret is emptied')
+
+// A policy of another namespace: this namespace's Secret of the same policy name is not touched.
+const theirs = cr('team-b', [manualRef('api.x.com.authorization', 'Authorization')])
+same(secretWrite(draftFromPolicy(theirs), theirs, 'kagent'), null, "another namespace's policy with typed-in rules writes no Secret here")
+const theirsGone = { ...draftFromPolicy(theirs), destinations: [{ id: 1, origin: 'https://api.x.com', rules: [] }] }
+same(secretWrite(theirsGone, theirs, 'kagent'), null, "removing its typed-in rule does not empty this namespace's Secret")
+const theirsTyped = draftFromPolicy(theirs)
+theirsTyped.destinations[0].rules[0].value = 'new'
+ok(said(() => secretWrite(theirsTyped, theirs, 'kagent')).includes('only for policies in kagent'), 'a value typed into it is refused, not dropped')
+
+// A rule switched away from "Enter value" and saved forgets its key, so switching it back cannot read the value
+// of the rule that has the key now.
+{
+  const K = 'api.x.com.authorization'
+  const start = draftFromPolicy(cr('kagent', [manualRef(K, 'Authorization')]))
+  const A = start.destinations[0].rules[0]
+  const B = rule('Authorization')
+  const edited: PolicyDraft = { ...start, destinations: [{ ...start.destinations[0], rules: [{ ...A, header: 'X-Other', credential: 'secret', secretName: 's', secretKey: 'k' }, B] }] }
+  ok(manualKeys(edited).get(B.id) === K, 'the new typed-in rule takes the key the switched rule left')
+  const saved = afterSave(edited)
+  ok(saved.destinations[0].rules[0].storedKey === '' && saved.destinations[0].rules[1].storedKey === K && saved.destinations[0].rules[1].value === '', 'after the save only the typed-in rule remembers the key')
+  const back: PolicyDraft = { ...saved, destinations: [{ ...saved.destinations[0], rules: [{ ...saved.destinations[0].rules[0], credential: 'manual' }, saved.destinations[0].rules[1]] }] }
+  const kb = manualKeys(back)
+  ok(kb.get(A.id) !== K && kb.get(B.id) === K && new Set(kb.values()).size === 2, `switched back, the first rule gets a key of its own: ${[...kb.values()]}`)
+  ok(Object.values(draftIssues(back, false).rules).flat().includes('Enter the value.'), 'and is asked for its value')
+}
+
+// A newer copy of the policy replaces the form only while nothing in it is unsaved; a value typed over a stored
+// one leaves the spec as it was, and still counts.
+{
+  // The stored key is the one a newly typed value would get, as it is for any rule made in the form.
+  const storedCR = cr('kagent', [manualRef('api.x.com.authorization', 'Authorization'), manualRef('api.x.com.x-key', 'X-Key')])
+  const base = draftFromPolicy(storedCR)
+  const next = draftFromPolicy(storedCR)
+  ok(reloadedDraft(base, base, next) === next, 'an untouched form takes the newer copy')
+  const typed: PolicyDraft = { ...base, destinations: [{ ...base.destinations[0], rules: [{ ...base.destinations[0].rules[0], value: 'replacement' }, base.destinations[0].rules[1]] }] }
+  ok(JSON.stringify(specFromDraft(typed)) === JSON.stringify(specFromDraft(base)) && reloadedDraft(typed, base, next) === typed, 'a typed replacement value survives a newer copy')
+  const changed: PolicyDraft = { ...base, destinations: [{ ...base.destinations[0], origin: 'https://api.y.com' }] }
+  ok(reloadedDraft(changed, base, next) === changed, 'an edited form survives a newer copy')
+}
+
+// A typed value: no control character at all (the egress gateway refuses one, tab included).
+for (const [value, bad] of [['a\tb', true], ['a\x7fb', true], ['a\nb', true], ['a\x00b', true], ['a\x1fb', true], ['Bearer abc def/+=~é', false]] as const) {
+  const got = Object.values(draftIssues(draft([['https://a.example', [rule('Authorization', { value })]]]), false).rules).flat().join(' ')
+  ok(bad ? got.includes('control characters') : got === '', `value ${JSON.stringify(value)}: ${got || 'accepted'}`)
+}
+
+// A policy name may have dots (kagent takes a DNS subdomain); with typed-in values its Secret's name must fit.
+ok(draftIssues({ ...unnamed, name: 'api.github' }, true).count === 0, 'a dotted policy name with a typed-in value is accepted')
+ok(LIMITS.typedPolicyName === 239, `a policy with typed-in values has a name of at most 239 characters (${LIMITS.typedPolicyName})`)
+const named = (n: number, rules: RuleDraft[]) => draftIssues({ ...draft([['https://a.example', rules]]), name: 'a'.repeat(n) }, false).policy.join(' ')
+ok(named(239, [rule('Authorization')]) === '' && named(240, [rule('Authorization')]).includes('at most 239'), 'the 240th character is refused with a typed-in value')
+ok(named(250, [rule('X-Key', { credential: 'secret', value: '', secretName: 's', secretKey: 'k' })]) === '', 'and allowed without one')
 process.exit(fails ? 1 : 0)

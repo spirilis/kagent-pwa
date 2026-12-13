@@ -974,6 +974,74 @@ try {
   p.off('request', sniff)
   check(leaks.length === 0, `the typed value never goes to the controller${leaks.length ? ': ' + leaks.join(', ') : ''}`)
 
+  // ---------- another namespace's policy with the same name ----------
+  // The fake seeds team-b/smoke-typed with a typed-in rule. The server keeps typed-in values for kagent only and
+  // its endpoint is addressed by policy name, so this page must neither read nor write kagent's Secret: removing
+  // the rule here and saving once emptied it.
+  {
+    const kept = JSON.stringify((await typedSecret())?.data)
+    const theirs = async () => JSON.stringify((await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/team-b/egresspolicies/smoke-typed')).json()).spec)
+    const asks = []
+    const sniffSecret = (req) => { if (req.url().includes('/api/v1/egress-secrets/')) asks.push(`${req.method()} ${req.url().replace(BASE, '')}`) }
+    p.on('request', sniffSecret)
+    await p.goto(BASE + '/ui/egress/team-b/smoke-typed')
+    await p.getByRole('heading', { name: 'smoke-typed' }).waitFor()
+    await p.locator('.hero .lede').getByText('team-b ·').waitFor()
+    await p.getByText('Typed-in values are kept only for policies in kagent.').waitFor()
+    check(true, "another namespace's policy says its typed-in rule can't be saved here")
+    check(await p.getByText('when you save. The policy owns it').count() === 0, 'and does not say the value is saved to a Secret')
+    await fits(p, 'policy of another namespace')
+    await shoot(p, 'phone-policy-other-namespace', { fullPage: true })
+    await p.getByRole('group', { name: 'Rule Authorization' }).getByRole('button', { name: 'Remove rule' }).click()
+    await savePolicy()
+    const after = await theirs()
+    check(!after.includes('smoke-typed-userui-manual'), 'its own change is saved', () => after)
+    const now = JSON.stringify((await typedSecret())?.data)
+    check(now === kept && kept.includes(VALUE3), "saving it leaves kagent's Secret of the same policy name as it was", () => `before ${kept}, after ${now}`)
+    await p.getByRole('button', { name: 'Add credential rule' }).click()
+    await p.getByRole('button', { name: 'Existing Secret' }).waitFor()
+    check(await p.getByRole('button', { name: 'Enter value' }).count() === 0, 'and offers no typed-in value for a new rule')
+    p.off('request', sniffSecret)
+    check(asks.length === 0, `it never asks the server about a typed-in Secret${asks.length ? ': ' + asks.join(', ') : ''}`)
+  }
+
+  // ---------- a policy name with a dot, and the prefix hint ----------
+  // kagent takes a DNS subdomain for the name; the typed-in Secret (smoke.dotted-userui-manual) must too. The
+  // prefix is joined to the value as typed: the hint shows until it ends in a space, which the box can't show.
+  {
+    await tab(p, 'Egress')
+    await p.getByText('New egress policy').click()
+    await p.getByRole('heading', { name: 'New egress policy' }).waitFor()
+    await p.getByLabel('Name', { exact: true }).fill('smoke.dotted')
+    await p.getByLabel('Origin').fill('https://api.dotted.example.com')
+    await p.getByRole('button', { name: 'Add credential rule' }).click()
+    await p.getByLabel('Header').fill('Authorization')
+    const hint = p.getByText('The prefix is joined to the value as typed.')
+    check(await hint.count() === 0, 'a rule without a prefix shows no prefix hint')
+    await p.getByLabel('Prefix').fill('Bearer')
+    await hint.waitFor()
+    check(true, 'a prefix without a space at its end says it is joined as typed')
+    await fits(p, 'prefix hint')
+    await shoot(p, 'phone-policy-prefix-hint', { fullPage: true })
+    await p.getByLabel('Prefix').fill('Bearer ')
+    await hint.waitFor({ state: 'hidden' })
+    check(true, 'the hint goes once the prefix ends in a space')
+    await p.getByLabel('Value', { exact: true }).fill('typed-dotted')
+    await p.getByRole('button', { name: 'Create policy' }).click()
+    await p.getByRole('heading', { name: 'smoke.dotted' }).waitFor()
+    await p.getByText('Value · stored').waitFor()
+    const dotted = (await (await fetch(FAKE + '/fake/secrets')).json()).find((s) => s.metadata.name === 'smoke.dotted-userui-manual')
+    check(dotted?.data?.['api.dotted.example.com.authorization'] === 'typed-dotted' && dotted.metadata.ownerReferences?.[0]?.name === 'smoke.dotted',
+      'a policy named with a dot keeps its typed-in value', () => JSON.stringify(dotted ?? null))
+    const dspec = (await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/smoke.dotted')).json()).spec
+    check(dspec?.destinations?.[0]?.rules?.[0]?.prefix === 'Bearer ', 'the prefix is saved with its space', () => JSON.stringify(dspec))
+    // Gone again, so the policy lists the later checks count are as they were.
+    p.once('dialog', (d) => d.accept())
+    await p.getByRole('button', { name: 'Delete policy' }).click()
+    await toast(p, 'Egress policy deleted')
+    await p.getByRole('heading', { name: 'Egress', exact: true }).waitFor()
+  }
+
   // ---------- + New: an agent template, an agent from it with a new egress policy, then an agent of its own ----------
   const kubeGet = async (path) => (await fetch(FAKE + path)).json()
   const policySpec = async (n) => JSON.stringify((await kubeGet(`/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/${n}`)).spec ?? null)
@@ -1338,6 +1406,59 @@ try {
   await sp.getByRole('button', { name: 'Sign in', exact: true }).waitFor({ timeout: 10000 })
   check(await sp.locator('.net').count() === 0 || !(await sp.locator('.net').isVisible()), 'a rejected session goes back to sign-in')
   await stale.close()
+
+  // ---------- sign-out ends the title poller ----------
+  // Its own browser, with the title routes stood in for: every title asked stays "queued", so the poller would
+  // go on for three minutes. After Sign out it must stop at once (it once kept asking without a token), the
+  // messages queued in this browser go, and signing in again is not undone by a late answer.
+  {
+    const ctx = await browser.newContext({ viewport: { width: 412, height: 891 }, isMobile: true, hasTouch: true })
+    const polls = []
+    await ctx.route(/\/api\/v1\/chats\/[^/]+\/title$/, (r) => r.fulfill({ status: 202, contentType: 'application/json', body: '{}' }))
+    await ctx.route(/\/api\/v1\/titles\?/, (r) => {
+      const ids = new URL(r.request().url()).searchParams.getAll('chat')
+      polls.push(r.request().headers()['authorization'] ? 'token' : 'none')
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Object.fromEntries(ids.map((id) => [id, { state: 'queued' }]))) })
+    })
+    const s = await ctx.newPage()
+    watch(s)
+    const signIn = async () => {
+      await s.getByLabel('Username').fill(USER)
+      await s.getByLabel('Password').fill(PASS)
+      await s.getByRole('button', { name: 'Sign in', exact: true }).click()
+    }
+    await s.goto(BASE + '/ui/')
+    await signIn()
+    await s.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+    await s.getByRole('list', { name: 'Agents' }).getByText('k8s-agent', { exact: true }).click()
+    await s.getByText('New chat', { exact: true }).click()
+    await s.getByLabel('Message', { exact: true }).fill('Which node runs the controller?')
+    await s.getByRole('button', { name: 'Send' }).click()
+    await s.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+    for (let i = 0; i < 60 && polls.length < 2; i++) await s.waitForTimeout(250)
+    check(polls.length >= 2 && polls.every((x) => x === 'token'), `a title asked for is polled, with the token (${polls.length} polls)`)
+    await s.evaluate(() => localStorage.setItem('kagent-pwa.queue.smoke-left-behind', JSON.stringify([{ id: 'q1', text: 'unsent' }])))
+    // To Me without loading the page again (that would drop the poller by itself): back out of the chat, then
+    // the More sheet.
+    await s.goBack()
+    await s.locator('.bottombar').waitFor()
+    await tab(s, 'Me')
+    await s.getByRole('button', { name: 'Sign out' }).waitFor()
+    const before = polls.length
+    for (let i = 0; i < 40 && polls.length === before; i++) await s.waitForTimeout(250)
+    check(polls.length > before, `the poller is still going on the Me page (${before} → ${polls.length})`)
+    await s.getByRole('button', { name: 'Sign out' }).click()
+    await s.getByLabel('Username').waitFor()
+    const atSignOut = polls.length
+    await s.waitForTimeout(5000)
+    check(polls.length === atSignOut, `after Sign out no title is polled (${before} before, ${atSignOut} at sign-out, ${polls.length} five seconds later)`)
+    check(await s.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kagent-pwa.queue.')).length) === 0, 'Sign out removes the messages queued in this browser')
+    await signIn()
+    await s.getByRole('button', { name: 'Sign out' }).waitFor() // signed in again, on the page it was signed out from
+    await s.waitForTimeout(3000)
+    check(await s.getByLabel('Username').count() === 0 && await s.getByRole('button', { name: 'Sign out' }).isVisible(), 'signing in again stays signed in')
+    await ctx.close()
+  }
 
   // ---------- laptop and monitor (signed in with the same stored credentials) ----------
   const creds = await p.evaluate(() => localStorage.getItem('kagent-pwa.auth'))

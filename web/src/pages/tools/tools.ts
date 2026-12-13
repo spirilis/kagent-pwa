@@ -6,6 +6,7 @@ import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { AgentTemplateService } from '../../gen/kagent/api/v1/agent_templates_pb'
 import { ToolService, type ToolServer } from '../../gen/kagent/api/v1/tools_pb'
 import {
+  everyPage,
   isReady,
   unwrap,
   wrap,
@@ -17,7 +18,7 @@ import {
 } from '../../kagentApi'
 import { rpc } from '../../rpc'
 
-const KAGENT_GROUP = 'api.kagent.dev'
+export const KAGENT_GROUP = 'api.kagent.dev'
 const REMOTE_KIND = 'RemoteMCPServer'
 
 // ---------- names ----------
@@ -62,14 +63,26 @@ export function useToolServers(poll?: (servers: ToolServer[] | undefined) => num
   })
 }
 
-export function useTemplates() {
-  return useQuery({
-    queryKey: ['agentTemplates'],
-    queryFn: async () => {
-      const r = await rpc(AgentTemplateService).listAgentTemplates({ page: { limit: 100 } })
-      return r.agentTemplates.map((t) => unwrap<AgentTemplateCR>(t.resource)).filter((t): t is AgentTemplateCR => !!t)
-    },
+/** Every agent, in every namespace (all pages). */
+export async function listAgents(): Promise<AgentCR[]> {
+  const all = await everyPage(async (page) => {
+    const r = await rpc(AgentService).listAgents({ page })
+    return { items: r.agents, next: r.page?.nextPageToken }
   })
+  return all.map((a) => unwrap<AgentCR>(a.resource)).filter((a): a is AgentCR => !!a)
+}
+
+/** Every agent template, in every namespace (all pages). */
+export async function listTemplates(): Promise<AgentTemplateCR[]> {
+  const all = await everyPage(async (page) => {
+    const r = await rpc(AgentTemplateService).listAgentTemplates({ page })
+    return { items: r.agentTemplates, next: r.page?.nextPageToken }
+  })
+  return all.map((t) => unwrap<AgentTemplateCR>(t.resource)).filter((t): t is AgentTemplateCR => !!t)
+}
+
+export function useTemplates() {
+  return useQuery({ queryKey: ['agentTemplates'], queryFn: listTemplates })
 }
 
 export function useTemplate(namespace: string, name: string, enabled = true) {
@@ -197,15 +210,9 @@ export const usedBy = (users: string[]) => `Used by ${users.join(', ')}`
 
 /** Deletes a template nothing uses. kagent would delete one in use too, so both lists are read again first. */
 export async function deleteUnusedTemplate(namespace: string, name: string) {
-  const [a, t] = await Promise.all([
-    rpc(AgentService).listAgents({ page: { limit: 100 } }),
-    rpc(AgentTemplateService).listAgentTemplates({ page: { limit: 100 } }),
-  ])
-  const users = templateUsers(
-    a.agents.map((x) => unwrap<AgentCR>(x.resource)).filter((x): x is AgentCR => !!x),
-    t.agentTemplates.map((x) => unwrap<AgentTemplateCR>(x.resource)).filter((x): x is AgentTemplateCR => !!x),
-    { namespace, name },
-  )
+  // Every page of both: a user past the first hundred objects must still stop the delete.
+  const [agents, templates] = await Promise.all([listAgents(), listTemplates()])
+  const users = templateUsers(agents, templates, { namespace, name })
   if (users.length) throw new Error(`${usedBy(users)}: not deleted`)
   await rpc(AgentTemplateService).deleteAgentTemplate({ ref: { namespace, name } })
 }

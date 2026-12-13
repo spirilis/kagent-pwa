@@ -132,6 +132,12 @@ rule has its own key in that one Secret. A port or plain `http` is part of the k
 value is stored under until you type a new value, even if you edit its origin or header. One policy holds at
 most 64 typed-in values.
 
+A policy's name may contain dots, as kagent allows (`api.github`); with typed-in values it can be 239
+characters at most, so the Secret's name still fits in 253. A typed-in value cannot contain a control
+character (a line break, a tab): the egress gateway refuses to send such a credential and fails the agent's
+request instead, so the form and the server refuse it when it is typed. A rule's **Prefix** is joined to the
+value exactly as typed: `Bearer ` needs its space, and the form says so until the prefix ends in one.
+
 The value is write-only. The API returns only the names of the keys that hold a value (the form shows "Value ·
 stored"), and nothing logs it. Typing a new value replaces it, and keys that no rule uses any more are removed
 when the policy is saved. kagent-pwa refuses to touch a Secret of that name that it did not create.
@@ -384,7 +390,7 @@ Keep the session key: a new one signs everyone out. The Ingress keeps streamed c
 | `make dev` | Runs the fake controller plus the server at http://127.0.0.1:18080/ui/; sign in as `smoke` / `smoke-test-password-0123` |
 | `make phone` | `make dev`, published on your LAN for a real phone (below) |
 | `make ui-test` | The browser smoke test: Galaxy S26 Ultra, 1440 px and 2560 px, run against the real server and the fake controller in the Playwright image, on their own ports (28080/28083), so it works while `make dev` is up. Screenshots, light and dark, land in `web/e2e-shots/` |
-| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), the edit-form check (`npm run agents:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
+| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), the edit-form check (`npm run agents:check`), the sign-in check (`npm run auth:check`: what a 401 does to an OAuth or local session, with `fetch` stood in for; the only test of the OAuth refresh paths in the browser), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
 | `npm --prefix web run fake:selftest` | Checks the fake controller against a running instance |
 | `make sync` | Re-vendors kagent's generated clients and its conversation layer from `../kagent/kagent` (`KAGENT_SRC=…`) |
 
@@ -412,7 +418,14 @@ commit; don't edit them here. The small hand-written shims next to them (`transp
 - Failed-login throttling is per username and per replica.
 - Typed-in credentials are written with the server's ServiceAccount, not as the user (see Future RBAC).
 - The namespace focus filters what the screens list; it is not isolation. A link to another namespace's
-  agent or chat still opens, as far as the controller allows.
+  agent, chat or egress policy still opens, as far as the controller allows.
+- Typed-in credentials exist only for policies in the app's namespace. Another namespace's policy opens and
+  saves, but offers no **Enter value**, and a rule of its own that points at `<policy>-userui-manual` cannot be
+  given a value here. The page sends the policy's namespace with `/api/v1/egress-secrets/<policy>` and the
+  server answers 400 for any but its own, so a policy elsewhere never reads or replaces the Secret of the
+  same-named policy here.
+- After a rollback to 0.1.27 or earlier, reload the app before saving typed-in values: a page from 0.1.28 sends
+  that namespace, which an older server refuses as an unknown field.
 - Titles follow each chat's latest turn, so a name typed by hand (here or in kagent's UI) is replaced after the
   next finished turn. kagent has nowhere to record that a name was chosen by hand.
 - A chat that was streaming while the phone slept reloads its transcript when the app is visible again. It

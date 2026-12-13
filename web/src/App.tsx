@@ -12,7 +12,8 @@ import { AgentChatsPage } from './pages/chats/AgentChatsPage'
 import { AgentEditPage, AgentNewPage } from './pages/agents/AgentNewPage'
 import { TemplateEditPage, TemplateNewPage } from './pages/agents/TemplateNewPage'
 import { TemplatePage, TemplatesPage } from './pages/agents/TemplatesPage'
-import { ChatPage } from './pages/chats/ChatPage'
+import { ChatPage, clearQueuedMessages } from './pages/chats/ChatPage'
+import { resetTitler } from './pages/chats/titler'
 import { SchedulesPage } from './pages/schedules/SchedulesPage'
 import { ScheduleDetailPage } from './pages/schedules/ScheduleDetailPage'
 import { ScheduleNewPage } from './pages/schedules/ScheduleNewPage'
@@ -82,6 +83,8 @@ function Gate() {
   const [auth, setAuth] = useState<AuthState>({ status: 'checking' })
 
   const check = async (info: Info) => {
+    // Here, not where info is first fetched: sign-out clears the cache, and the next sign-in passes through.
+    queryClient.setQueryData(['info'], info)
     queryClient.setQueryData(['whoami'], await api.whoami())
     setAuth({ status: 'signed-in', info })
   }
@@ -89,6 +92,7 @@ function Gate() {
   useEffect(() => {
     let live = true
     setSignedOutHandler(() => {
+      resetTitler()
       queryClient.clear()
       setAuth((a) => (a.status === 'signed-in' ? { status: 'signed-out', info: a.info, notice: EXPIRED } : a))
     })
@@ -130,6 +134,8 @@ function Gate() {
   }
   const signOut = () => {
     clearCredentials()
+    resetTitler()
+    clearQueuedMessages()
     queryClient.clear()
     setAuth({ status: 'signed-out', info: auth.info })
   }

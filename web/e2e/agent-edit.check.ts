@@ -1,7 +1,8 @@
 // Editing agents and templates: what kagent holds, loaded into the form and laid back over it, must come back
 // unchanged, and what the form doesn't show must survive an edit. npm run agents:check (also part of `make test`).
 import { draftFromSpec, overlayAgentSpec, overlayTemplateSpec, templateProblems } from '../src/pages/agents/create'
-import type { AgentSpec, AgentTemplateSpec } from '../src/kagentApi'
+import { isEgressPolicyRef, refersTo } from '../src/pages/egress/egress'
+import { everyPage, type AgentCR, type AgentSpec, type AgentTemplateSpec } from '../src/kagentApi'
 
 let fails = 0
 const ok = (c: boolean, what: string) => { console.log(`${c ? 'PASS' : 'FAIL'} ${what}`); if (!c) fails++ }
@@ -80,6 +81,38 @@ const full: AgentTemplateSpec = {
   const inl: AgentSpec = { template: { inline: full }, harnessRef: { name: 'h' } }
   const di = draftFromSpec(full)
   ok(same(overlayAgentSpec(fresh(inl), { inline: { base: full, loaded: di, draft: di, model: di.model } }, []), inl), 'an untouched inline agent comes back unchanged')
+}
+
+// Egress references: kagent's carry an optional group and kind. The form manages the EgressPolicy ones (by
+// name); one to another kind is not a policy, even with a policy's name, and is written back as it was.
+{
+  const grant = { group: 'example.com', kind: 'Grant', name: 'search' }
+  const explicit = { group: 'api.kagent.dev', kind: 'EgressPolicy', name: 'p' }
+  ok(isEgressPolicyRef({ name: 'p' }) && isEgressPolicyRef(explicit) && isEgressPolicyRef({ kind: 'EgressPolicy', name: 'p' }) && !isEgressPolicyRef(grant) && !isEgressPolicyRef({ group: 'example.com', name: 'p' }),
+    'no group and kind, or kagent\'s own, is an EgressPolicy reference; another kind or group is not')
+  const agent: AgentSpec = { template: { ref: { name: 't' } }, egressPolicyRefs: [grant, explicit] }
+  const picked = (a: AgentSpec) => (a.egressPolicyRefs ?? []).filter(isEgressPolicyRef).map((r) => r.name)
+  ok(same(picked(agent), ['p']), 'the form shows only the EgressPolicy references')
+  ok(same(overlayAgentSpec(fresh(agent), { ref: 't' }, picked(agent)), agent), 'an untouched agent with a reference to another kind comes back unchanged')
+  const more = overlayAgentSpec(fresh(agent), { ref: 't' }, ['p', 'q'])
+  ok(same(more.egressPolicyRefs, [grant, explicit, { name: 'q' }]), `adding a policy keeps the other kind and the explicit group and kind: ${JSON.stringify(more.egressPolicyRefs)}`)
+  const none = overlayAgentSpec(fresh(agent), { ref: 't' }, [])
+  ok(same(none.egressPolicyRefs, [grant]), 'removing every policy leaves the reference to the other kind')
+  const cr = (refs: AgentSpec['egressPolicyRefs']) => ({ metadata: { name: 'a', namespace: 'kagent' }, spec: { template: { ref: { name: 't' } }, egressPolicyRefs: refs } }) as AgentCR
+  ok(refersTo(cr([explicit]), { namespace: 'kagent', name: 'p' }) && refersTo(cr([{ name: 'search' }]), { namespace: 'kagent', name: 'search' })
+    && !refersTo(cr([grant]), { namespace: 'kagent', name: 'search' }) && !refersTo(cr([explicit]), { namespace: 'team-b', name: 'p' }),
+    'an agent uses a policy only through an EgressPolicy reference in its own namespace')
+}
+
+// Lists are read to their last page.
+{
+  const pages: Record<string, { items: number[]; next?: string }> = { '': { items: [1, 2], next: 'b' }, b: { items: [3], next: 'c' }, c: { items: [4, 5], next: '' } }
+  const asked: string[] = []
+  const all = await everyPage(async (page) => { asked.push(`${page.limit}:${page.pageToken}`); return pages[page.pageToken] })
+  ok(same(all, [1, 2, 3, 4, 5]) && same(asked, ['100:', '100:b', '100:c']), `every page is read, 100 at a time: ${asked}`)
+  let n = 0
+  await everyPage(async () => { n++; return { items: [n], next: 'again' } })
+  ok(n === 20, `a list that never ends stops after 20 pages (${n})`)
 }
 
 if (fails) {

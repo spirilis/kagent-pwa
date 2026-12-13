@@ -7,7 +7,7 @@ import { HarnessService } from '../../gen/kagent/api/v1/harnesses_pb'
 import { ModelService } from '../../gen/kagent/api/v1/models_pb'
 import { API_VERSION, wrap, type AgentSpec, type AgentTemplateCR, type AgentTemplateSpec, type ArtifactSource, type ToolBinding } from '../../kagentApi'
 import { rpc } from '../../rpc'
-import { newPolicyRequest, type PolicyDraft } from '../egress/egress'
+import { isEgressPolicyRef, newPolicyRequest, type PolicyDraft } from '../egress/egress'
 import { labelProblem } from '../tools/tools'
 
 // ---------- what there is to choose from ----------
@@ -253,9 +253,13 @@ export function overlayAgentSpec(old: AgentSpec, choice: AgentTemplateChoice, us
     const c = choice.inline
     next.template = { inline: overlayTemplateSpec(old.template.inline ?? c.base, c.loaded, c.draft, c.model) }
   }
-  const had = (old.egressPolicyRefs ?? []).map((r) => r.name)
-  if (had.length !== uses.length || had.some((n, i) => n !== uses[i])) {
-    if (uses.length) next.egressPolicyRefs = uses.map((name) => ({ name }))
+  // `uses` are the EgressPolicy references only. A reference to another kind is not the form's to change, and
+  // one that stays is written back as it was, so an explicit group and kind survive.
+  const refs = old.egressPolicyRefs ?? []
+  const had = refs.filter(isEgressPolicyRef)
+  if (had.length !== uses.length || had.some((r, i) => r.name !== uses[i])) {
+    const nextRefs = [...refs.filter((r) => !isEgressPolicyRef(r)), ...uses.map((name) => had.find((r) => r.name === name) ?? { name })]
+    if (nextRefs.length) next.egressPolicyRefs = nextRefs
     else delete next.egressPolicyRefs
   }
   return next

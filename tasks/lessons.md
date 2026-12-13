@@ -57,3 +57,20 @@ saw the multi-part shape.
 - Don't hand a one-line-output model a decision to make ("keep the title if it still fits"): it answers the
   decision, and the answer gets saved ("Current title still fits, but the chat has moved from"). Give it only the
   material to produce the output from, and say that earlier turns in its reused chat don't count. (2026-12-12)
+
+- Before listing something about a cluster as "not verified", look: the kubectl contexts are there and
+  read-only checks need no asking. The first audit report called linode's versions and data unverified when
+  `helm list`, the CRD schema and the objects were one command away. The user said so on 2026-12-13.
+
+- A sign-in throttle that is full treats every name the same. Offered "evict unknown names only" (keeps real
+  lockouts, but under a spray a name that stays locked is a real one) or "refuse every sign-in until entries
+  expire", the user chose refusing all: nothing may be revealed, even at the cost of availability. Apply the
+  same weighting to other sign-in and enumeration trade-offs. (2026-12-13)
+
+- An endpoint addressed by a name alone means "in my namespace". A page that can show the same kind of object
+  from another namespace must say which one it means, and the server must refuse the others; hiding a button
+  in the client is not the guard (the save path never looked at it). (0.1.28, S3)
+
+- A test of "X stops after Y" must first show X running just before Y, on the same page load. The first draft
+  of the sign-out smoke reached the Me page with `goto`, which reloads and drops the poller by itself: it
+  would have passed without the fix. (0.1.28)

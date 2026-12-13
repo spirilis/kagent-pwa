@@ -16,10 +16,26 @@ import (
 // ServiceAccount.
 var secretsMethod = grpcproxy.Method{Verb: "update", Resource: "secrets"}
 
-// GET /api/v1/egress-secrets/{policy}: which keys of <policy>-userui-manual hold a value (never the values).
+// foreignNamespace answers a request about a policy in a namespace other than the one this server keeps
+// typed-in values in, and reports whether it did. The path names only the policy, so without this a page
+// showing other-ns/foo would read and write the Secret of <app namespace>/foo. An empty namespace is the app's
+// (a page cached from before the field existed sends none).
+func (s *Server) foreignNamespace(w http.ResponseWriter, namespace string) bool {
+	if namespace == "" || namespace == s.Secrets.Namespace {
+		return false
+	}
+	problem(w, http.StatusBadRequest, "invalid", "typed-in values are kept only for policies in "+s.Secrets.Namespace)
+	return true
+}
+
+// GET /api/v1/egress-secrets/{policy}[?namespace=]: which keys of <policy>-userui-manual hold a value (never
+// the values).
 func (s *Server) getEgressSecret(w http.ResponseWriter, r *http.Request) {
 	if s.Secrets == nil {
 		problem(w, http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to")
+		return
+	}
+	if s.foreignNamespace(w, r.URL.Query().Get("namespace")) {
 		return
 	}
 	st, err := s.Secrets.Get(r.Context(), r.PathValue("policy"))
@@ -31,8 +47,9 @@ func (s *Server) getEgressSecret(w http.ResponseWriter, r *http.Request) {
 }
 
 type putEgressSecret struct {
-	Keys   []string          `json:"keys"`   // every key the policy's rules reference; others are removed
-	Values map[string]string `json:"values"` // new or replaced values only
+	Namespace string            `json:"namespace"` // the policy's; empty or the app's, else refused
+	Keys      []string          `json:"keys"`      // every key the policy's rules reference; others are removed
+	Values    map[string]string `json:"values"`    // new or replaced values only
 }
 
 // PUT /api/v1/egress-secrets/{policy}: write the values typed into the policy's "Enter value" rules.
@@ -52,7 +69,10 @@ func (s *Server) putEgressSecret(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
-		problem(w, http.StatusBadRequest, "bad_request", "body must be {keys, values}")
+		problem(w, http.StatusBadRequest, "bad_request", "body must be {namespace, keys, values}")
+		return
+	}
+	if s.foreignNamespace(w, in.Namespace) {
 		return
 	}
 	policy := r.PathValue("policy")

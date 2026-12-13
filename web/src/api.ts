@@ -148,12 +148,14 @@ export async function getInfo(): Promise<Info> {
 
 export const api = {
   whoami: () => call<WhoAmI>('GET', '/api/v1/whoami'),
-  egressSecret: (policy: string) => call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`),
+  /** `namespace` is the policy's: the server answers only for its own, the app's. */
+  egressSecret: (policy: string, namespace: string) =>
+    call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}?namespace=${encodeURIComponent(namespace)}`),
   createAgent: (agent: NewAgent) => call<CreatedAgent>('POST', '/api/v1/agents', agent),
   credentialProviders: () => call<{ names: string[] }>('GET', '/api/v1/credential-providers'),
   /** keys: every key the policy's typed-in rules use (others are removed); values: only new or changed ones. */
-  putEgressSecret: (policy: string, keys: string[], values: Record<string, string>) =>
-    call<EgressSecretState>('PUT', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`, { keys, values }),
+  putEgressSecret: (policy: string, namespace: string, keys: string[], values: Record<string, string>) =>
+    call<EgressSecretState>('PUT', `/api/v1/egress-secrets/${encodeURIComponent(policy)}`, { namespace, keys, values }),
 }
 
 /** /api/v1/info, once per page load (the gate already fetched it; this is for the screens that need it). */

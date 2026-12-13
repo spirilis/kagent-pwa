@@ -108,6 +108,38 @@ func TestEgressSecretWriteAndRead(t *testing.T) {
 	}
 }
 
+// The path names only the policy: a request about another namespace's policy of the same name must not reach
+// this namespace's Secret.
+func TestEgressSecretOtherNamespace(t *testing.T) {
+	h, kf, tok := secretsServer(t, true)
+	const key = "api.github.com.authorization"
+	put := func(ns, value string) int {
+		body := `{"namespace":"` + ns + `","keys":["` + key + `"],"values":{"` + key + `":"` + value + `"}}`
+		return do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, body).Code
+	}
+	if c := put("kagent", "first"); c != 200 {
+		t.Fatalf("PUT in the app namespace = %d", c)
+	}
+	before := string(kf.secrets["github-api-userui-manual"])
+	if c := put("team-b", "theirs"); c != 400 {
+		t.Errorf("PUT for team-b = %d, want 400", c)
+	}
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, `{"namespace":"team-b","keys":[]}`); rec.Code != 400 {
+		t.Errorf("emptying PUT for team-b = %d, want 400", rec.Code)
+	}
+	if after := string(kf.secrets["github-api-userui-manual"]); after != before {
+		t.Errorf("the app namespace's Secret changed:\n%s\n%s", before, after)
+	}
+	if rec := do(h, "GET", "/api/v1/egress-secrets/github-api?namespace=team-b", tok, nil, ""); rec.Code != 400 || strings.Contains(rec.Body.String(), key) {
+		t.Errorf("GET for team-b = %d %s", rec.Code, rec.Body)
+	}
+	for _, q := range []string{"", "?namespace=", "?namespace=kagent"} {
+		if rec := do(h, "GET", "/api/v1/egress-secrets/github-api"+q, tok, nil, ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), key) {
+			t.Errorf("GET %q = %d %s", q, rec.Code, rec.Body)
+		}
+	}
+}
+
 func TestEgressSecretsOffWithoutKube(t *testing.T) {
 	h, _, tok := secretsServer(t, false)
 	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, `{"keys":[]}`); rec.Code != 501 {

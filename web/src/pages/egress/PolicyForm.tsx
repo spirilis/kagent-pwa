@@ -13,6 +13,8 @@ export interface ManualSecrets {
   enabled: boolean
   /** Keys stored in <policy>-userui-manual; undefined while unknown (a new policy, or still loading). */
   stored?: string[]
+  /** Why a typed value can't be saved here, when it isn't that the server has no Kubernetes API. */
+  why?: string
 }
 
 export function DestinationsEditor({ draft, setDraft, issues, manual }: {
@@ -116,6 +118,10 @@ function RuleEditor({ rule, problems, manual, manualKey, secretName, namespace, 
             value={rule.prefix} onChange={(e) => onChange({ prefix: e.target.value })} />
         </div>
       </div>
+      {/* Shown only while it applies, so it also confirms a trailing space, which the box cannot show. */}
+      {rule.prefix && !/\s$/.test(rule.prefix) && (
+        <p className="hint">The prefix is joined to the value as typed. Add a space after it if the header needs one.</p>
+      )}
       <div className="chips" role="group" aria-label="Credential">
         {(manual.enabled || rule.credential === 'manual') && (
           <button type="button" className="chip te-chip" aria-pressed={rule.credential === 'manual'} onClick={() => onChange({ credential: 'manual' })}>Enter value</button>
@@ -214,11 +220,13 @@ function ManualValue({ rule, manual, manualKey, secretName, onChange, id }: {
         placeholder={stored ? '•••••••• (type to replace)' : 'Paste the credential'}
         value={rule.value} onChange={(e) => onChange({ value: e.target.value })} />
       {missing && !rule.value && <p className="te-problem" role="alert">No value is stored for this rule. Enter it and save.</p>}
-      {!manual.enabled && <p className="te-problem" role="alert">This server can't write Secrets, so a typed value can't be saved here.</p>}
-      <p className="hint">
-        Saved to the Secret <span className="mono">{secretName}</span>, key <span className="mono">{manualKey ?? '…'}</span>,
-        when you save. The policy owns it, so deleting the policy deletes it.
-      </p>
+      {!manual.enabled && <p className="te-problem" role="alert">{manual.why ?? "This server can't write Secrets, so a typed value can't be saved here."}</p>}
+      {manual.enabled && (
+        <p className="hint">
+          Saved to the Secret <span className="mono">{secretName}</span>, key <span className="mono">{manualKey ?? '…'}</span>,
+          when you save. The policy owns it, so deleting the policy deletes it.
+        </p>
+      )}
     </div>
   )
 }

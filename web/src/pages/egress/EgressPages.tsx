@@ -13,8 +13,8 @@ import { useAgents } from '../chats/AgentsPage'
 import { updateAgentWith } from '../tools/tools'
 import { Problem } from '../tools/ServerNewPage'
 import {
-  afterSave, appliedState, deletePolicy, draftFromPolicy, draftIssues, emptyDestination, hasTypedValues, refersTo, savePolicy,
-  specFromDraft, useEgressSecret, usePolicies, usePolicy,
+  afterSave, appliedState, deletePolicy, draftFromPolicy, draftIssues, emptyDestination, hasTypedValues, isEgressPolicyRef, refersTo,
+  reloadedDraft, savePolicy, specKey, useEgressSecret, usePolicies, usePolicy,
   type PolicyDraft,
 } from './egress'
 import { DestinationsEditor } from './PolicyForm'
@@ -66,7 +66,7 @@ export function PolicyNewPage() {
   const [draft, setDraft] = useState<PolicyDraft>(() => ({ name: '', namespace: ns, destinations: [emptyDestination()] }))
   const [tried, setTried] = useState(false)
   const issues = draftIssues({ ...draft, namespace: ns }, true)
-  const save = useWrite(() => savePolicy({ ...draft, namespace: ns }))
+  const save = useWrite(() => savePolicy({ ...draft, namespace: ns }, ns))
   return (
     <>
       <TopBar back="/egress" backLabel="Egress" />
@@ -130,16 +130,20 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
   const [draft, setDraft] = useState(base)
   const [tried, setTried] = useState(false)
   const dirty = specKey(draft) !== specKey(base) || hasTypedValues(draft)
-  const manualEnabled = !!useInfo().data?.manualSecrets
-  const secret = useEgressSecret(name, manualEnabled)
+  // Typed-in values live in the app's namespace only: a policy of another one (opened by its link) neither
+  // reads nor writes the Secret of this namespace's policy of the same name.
+  const appNs = useAppNamespace()
+  const local = ns === appNs
+  const manualEnabled = !!useInfo().data?.manualSecrets && local
+  const secret = useEgressSecret(name, ns, manualEnabled)
   useEffect(() => {
     const next = draftFromPolicy(policy)
-    setDraft((cur) => (specKey(cur) === specKey(base) ? next : cur))
+    setDraft((cur) => reloadedDraft(cur, base, next))
     setBase(next)
     // Only a new resourceVersion means a new copy; `base` is read as it was before it.
   }, [policy.metadata.resourceVersion])
   const issues = draftIssues(draft, false)
-  const save = useWrite(() => savePolicy(draft, policy))
+  const save = useWrite(() => savePolicy(draft, appNs, policy))
   const del = useWrite(() => deletePolicy(ns, name))
   const deprecated = (policy.spec.destinations ?? []).some((d) => d.authentication)
 
@@ -165,7 +169,7 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
       }}>
         {deprecated && <p className="hint">This policy uses the older single-credential form; saving writes it as rules.</p>}
         <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined}
-          manual={{ enabled: manualEnabled, stored: secret.data?.keys }} />
+          manual={{ enabled: manualEnabled, stored: secret.data?.keys, why: local ? undefined : `Typed-in values are kept only for policies in ${appNs}.` }} />
         {secret.error && <p className="hint">Typed-in values: {errorText(secret.error)}</p>}
         {tried && issues.policy.map((p) => <Problem key={p} text={p} />)}
         <div className="row-actions">
@@ -212,21 +216,22 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
   )
 }
 
-const specKey = (d: PolicyDraft) => JSON.stringify(specFromDraft(d))
-
 /** Whether an agent selects this policy; saved the moment it changes, held until the server agrees. */
 function AgentPolicySwitch({ agent, policy }: { agent: AgentCR; policy: EgressPolicyCR }) {
   const { toast } = useShell()
   const ns = agent.metadata.namespace ?? ''
   const name = agent.metadata.name
   const on = refersTo(agent, policy.metadata)
+  // A reference to another kind may hold this policy's name; names are unique across kinds, so the agent
+  // cannot select the policy as well, and that reference is not this switch's to remove.
+  const other = (agent.spec.egressPolicyRefs ?? []).find((r) => r.name === policy.metadata.name && !isEgressPolicyRef(r))
   const [want, setWant] = useState<boolean | null>(null)
   const checked = want ?? on
   useEffect(() => {
     if (want === on) setWant(null)
   }, [want, on])
   const save = useWrite((use: boolean) => updateAgentWith(ns, name, (cur) => {
-    const refs = (cur.spec.egressPolicyRefs ?? []).filter((r) => r.name !== policy.metadata.name)
+    const refs = (cur.spec.egressPolicyRefs ?? []).filter((r) => r.name !== policy.metadata.name || !isEgressPolicyRef(r))
     const next = use ? [...refs, { name: policy.metadata.name }] : refs
     const spec = { ...cur.spec, egressPolicyRefs: next.length ? next : undefined }
     return { ...cur, spec }
@@ -237,10 +242,10 @@ function AgentPolicySwitch({ agent, policy }: { agent: AgentCR; policy: EgressPo
       {state ? <StatusDot tone={state.tone} label={state.label} /> : <span className="te-dot-slot" aria-hidden="true" />}
       <Link className="row-body" to={`/chats/${ns}/${name}`}>
         <span className="row-name one-line">{name}</span>
-        <span className="row-meta one-line">{state ? state.label : 'not using this policy'}</span>
+        <span className="row-meta one-line">{state ? state.label : other ? `uses the ${other.kind ?? 'reference'} named ${other.name} instead` : 'not using this policy'}</span>
       </Link>
       <label className="switch-wrap">
-        <input type="checkbox" role="switch" className="switch" checked={checked}
+        <input type="checkbox" role="switch" className="switch" checked={checked} disabled={!!other}
           aria-label={`${name}: ${checked ? 'uses' : 'does not use'} ${policy.metadata.name}`}
           onChange={(e) => {
             const v = e.target.checked

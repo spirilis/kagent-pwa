@@ -68,16 +68,20 @@ type State struct {
 }
 
 var (
-	policyName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	// A DNS-1123 subdomain, as kagent takes for an EgressPolicy name.
+	policyName = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 	keyName    = regexp.MustCompile(`^[-._a-zA-Z0-9]+$`)
 )
 
 // Name is the Secret's name for a policy.
 func Name(policy string) string { return policy + Suffix }
 
+// MaxPolicyName keeps the Secret's name (policy + Suffix) within a Kubernetes name's 253 characters.
+const MaxPolicyName = 253 - len(Suffix)
+
 func checkPolicy(policy string) error {
-	if len(policy) > 63 || !policyName.MatchString(policy) {
-		return fmt.Errorf("%w: %q is not a valid EgressPolicy name", ErrInvalid, policy)
+	if len(policy) > MaxPolicyName || !policyName.MatchString(policy) {
+		return fmt.Errorf("%w: %q is not an EgressPolicy name that can hold typed-in values (a DNS name of at most %d characters)", ErrInvalid, policy, MaxPolicyName)
 	}
 	return nil
 }
@@ -215,9 +219,10 @@ func checkInput(keys []string, values map[string]string) error {
 		if v == "" || len(v) > MaxValueBytes {
 			return fmt.Errorf("%w: the value for %q must be 1 to %d bytes", ErrInvalid, k, MaxValueBytes)
 		}
-		// It ends up in an HTTP header.
-		if strings.ContainsAny(v, "\r\n\x00") {
-			return fmt.Errorf("%w: the value for %q contains a line break or NUL", ErrInvalid, k)
+		// It ends up in an HTTP header, and the egress gateway refuses to send one with any control character
+		// (tab included), failing the agent's request instead.
+		if strings.IndexFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return fmt.Errorf("%w: the value for %q contains a line break, tab or other control character", ErrInvalid, k)
 		}
 	}
 	return nil

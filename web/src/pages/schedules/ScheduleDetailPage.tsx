@@ -2,7 +2,7 @@
 // most); when it runs; its recent runs (each opens its chat, which then swipes through the runs); then delete
 // and the facts. Swipe the page (anywhere but a field or button) left/right for the next/previous schedule, in
 // the order Schedules lists them.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { errorText } from '../../api'
 import { Chevron, StatusDot } from '../../components/Icons'
@@ -153,9 +153,19 @@ function WhenEditor({ run }: { run: ScheduledRun }) {
     setTz(c.timeZone)
   }, [c.schedule, c.timeZone])
   const save = useWrite((v: { schedule: string; timeZone: string }) => updateSchedule(run, v))
+  // What the save underway is writing. Enter and then the blur it causes commit the same values twice, and the
+  // second would go with the etag the first is using up.
+  const sending = useRef<{ schedule: string; timeZone: string } | null>(null)
   const commit = (schedule = cron, timeZone = tz) => {
     if (schedule === c.schedule && timeZone === c.timeZone) return
-    save.mutate({ schedule, timeZone }, { onSuccess: () => toast('Schedule saved'), onError: (e) => toast(errorText(e)) })
+    if (sending.current?.schedule === schedule && sending.current.timeZone === timeZone) return
+    const v = { schedule, timeZone }
+    sending.current = v
+    save.mutate(v, {
+      onSuccess: () => toast('Schedule saved'),
+      onError: (e) => toast(errorText(e)),
+      onSettled: () => { if (sending.current === v) sending.current = null },
+    })
   }
   return (
     <div className="stack">
@@ -167,6 +177,8 @@ function WhenEditor({ run }: { run: ScheduledRun }) {
       <div className="chips">
         {PRESETS.map((p) => (
           <button key={p.cron} type="button" className="chip" aria-pressed={cron === p.cron}
+            // Keep the focus where it is: a blur would first commit the typed text, with the etag this needs.
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => { setCron(p.cron); commit(p.cron) }}>{p.label}</button>
         ))}
       </div>

@@ -34,6 +34,8 @@ let maxOutstanding = 5
 /** Chat id -> when it was asked: titles the server is working on for this tab. */
 const pending = new Map<string, number>()
 let timer: ReturnType<typeof setTimeout> | undefined
+/** Goes up when the session ends: an answer to a request sent before then is for nobody and is dropped. */
+let epoch = 0
 
 function named(id: string, name: string) {
   qc?.setQueriesData<Chat[]>({ queryKey: ['sessions'] }, (old) => old?.map((c) => (c.id === id ? { ...c, name } : c)))
@@ -56,8 +58,11 @@ async function poll() {
   for (const [id, since] of pending) if (now - since > GIVE_UP_MS) { pending.delete(id); tried.delete(id) }
   if (pending.size === 0 || hidden()) return
   const ids = [...pending.keys()]
+  const at = epoch
   try {
     const res = await authorizedFetch(`/api/v1/titles?${ids.map((id) => `chat=${encodeURIComponent(id)}`).join('&')}`)
+    if (at !== epoch) return
+    if (res.status === 401) return resetTitler() // the session is over: nothing here is anyone's to ask about
     if (res.ok) {
       const states = (await res.json()) as Record<string, TitleState>
       for (const id of ids) {
@@ -78,6 +83,23 @@ async function poll() {
  * restart) is asked again on its own, after the server's Retry-After. */
 const RETRIES = 3
 const retrying = new Set<string>()
+const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+
+/**
+ * Forgets every title asked for, and stops the poller and the retries. Called when the session ends (sign-out,
+ * or the server no longer taking the token): the requests were the last user's, so they must neither keep
+ * polling without a token nor be asked again under the next sign-in.
+ */
+export function resetTitler() {
+  epoch++
+  pending.clear()
+  retrying.clear()
+  tried.clear()
+  clearTimeout(timer)
+  timer = undefined
+  for (const t of retryTimers) clearTimeout(t)
+  retryTimers.clear()
+}
 
 /** Asks the server to title a chat. Resolves false when it should be asked again on a later view (it was
  * refused, or offline); never rejects. */
@@ -88,8 +110,10 @@ async function requestTitle(id: string): Promise<boolean> {
 }
 
 async function ask(id: string, attempt: number): Promise<boolean> {
+  const at = epoch
   try {
     const res = await authorizedFetch(`/api/v1/chats/${encodeURIComponent(id)}/title`, { method: 'POST' })
+    if (at !== epoch) return true
     switch (res.status) {
       case 202: // queued
       case 409: // already underway
@@ -108,10 +132,14 @@ async function ask(id: string, attempt: number): Promise<boolean> {
       case 503:
         if (attempt >= RETRIES) return false
         retrying.add(id)
-        setTimeout(() => {
-          retrying.delete(id) // a further refusal marks it again
-          void ask(id, attempt + 1).then((ok) => { if (!ok) tried.delete(id) })
-        }, Math.min(Math.max(Number(res.headers.get('Retry-After')) || 5, 1), 60) * 1000)
+        {
+          const t = setTimeout(() => {
+            retryTimers.delete(t)
+            retrying.delete(id) // a further refusal marks it again
+            void ask(id, attempt + 1).then((ok) => { if (!ok) tried.delete(id) })
+          }, Math.min(Math.max(Number(res.headers.get('Retry-After')) || 5, 1), 60) * 1000)
+          retryTimers.add(t)
+        }
         return true
       default:
         return false

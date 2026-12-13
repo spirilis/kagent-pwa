@@ -10,9 +10,10 @@ import { Choice, ChoiceDialog } from '../../components/ChoiceDialog'
 import { DeleteItem, EditItem, RowMenu } from '../../components/RowMenu'
 import { AgentService } from '../../gen/kagent/api/v1/agents_pb'
 import { useWrite } from '../../hooks'
-import { isReady, relTime, unwrap, type AgentCR } from '../../kagentApi'
+import { isReady, relTime, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
 import { useSchedules } from '../schedules/schedules'
+import { listAgents } from '../tools/tools'
 import { DeleteChatItem, useRecentChats } from './sessions'
 import { useBackfillTitles, useHiddenAgent } from './titler'
 
@@ -22,10 +23,7 @@ export function useAgents(all = false) {
   const hidden = useHiddenAgent()
   return useQuery({
     queryKey: ['agents'],
-    queryFn: async () => {
-      const r = await rpc(AgentService).listAgents({ page: { limit: 100 } })
-      return r.agents.map((a) => unwrap<AgentCR>(a.resource)).filter((a): a is AgentCR => !!a)
-    },
+    queryFn: listAgents,
     select: (found) => found.filter((a) => a.metadata.namespace === ns && (all || a.metadata.name !== hidden)),
     // A new agent is not ready at once.
     refetchInterval: (q) => (q.state.data?.some((a) => a.metadata.namespace === ns && !isReady(a)) ? 10_000 : false),
