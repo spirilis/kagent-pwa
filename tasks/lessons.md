@@ -90,3 +90,8 @@ saw the multi-part shape.
 - When one side releases something on shutdown (the Lease), everything that depended on holding it stops at
   the same moment (running turns), or the next holder overlaps it. "The process exits in 10 s anyway" was the
   wrong reason to leave the turns running. (0.1.29, C4.1)
+
+- A vendored file edited in place must have its edit re-applied by the sync script, by exact replacement with a
+  count check that stops the sync when the anchor moves. Otherwise the next sync drops the edit without a word. In
+  0.1.11 and 0.1.17, `useConversation.ts`, `a2aGrpcConversationClient.ts` and `types.ts` were edited by hand and
+  the script copied over them. Only `attachments.ts` had its cut in the script. (0.1.30)

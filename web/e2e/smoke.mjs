@@ -587,6 +587,122 @@ try {
     (await p.locator('.bubble-agent').last().innerText()).includes('Skip that, just say hi'),
   'Send now stops the running turn and sends the queued message at once')
 
+  // ---------- a turn this page is not following ----------
+  // A second tab starts a turn. A message sent here is refused by kagent as busy: no error shows (not even for a
+  // moment), it waits in the queue, this page follows the running turn, and the message goes once that turn ends.
+  const userBubbles = (text) => p.locator('.bubble-user:not(.bubble-queued)').filter({ hasText: text }).count()
+  const p2 = await p.context().newPage()
+  watch(p2)
+  await p2.goto(p.url())
+  const msg2 = p2.getByLabel('Message', { exact: true })
+  await msg2.fill('From the other tab, take your time')
+  await p2.getByRole('button', { name: 'Send' }).click()
+  await p2.locator('.toolrun.live').getByText('Calling k8s_get_pods…').waitFor({ timeout: 5000 })
+  check(await p.getByRole('button', { name: 'Stop' }).count() === 0 && await p.getByText('From the other tab').count() === 0,
+    "before it sends, this page knows nothing of the other tab's turn")
+  await p.evaluate(() => {
+    window.__turnErrorSeen = false
+    window.__turnErrorWatch = new MutationObserver(() => { if (document.querySelector('.transcript .error')) window.__turnErrorSeen = true })
+    window.__turnErrorWatch.observe(document.body, { subtree: true, childList: true })
+  })
+  await msg.fill('Hello from the first tab')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await queued.getByText('Hello from the first tab').waitFor({ timeout: 5000 })
+  await p.locator('.bubble-agent').getByText('Done taking my time with "From the other tab').waitFor({ timeout: 15000 })
+  check(await p.evaluate(() => window.__turnErrorSeen) === false, "a send refused as busy shows no error, waits in the queue, and the page follows the other tab's turn to its answer")
+  await p.locator('.bubble-user:not(.bubble-queued)').getByText('Hello from the first tab').waitFor({ timeout: 20000 })
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(await queued.count() === 0 && await userBubbles('Hello from the first tab') === 1 &&
+    (await p.locator('.bubble-agent').last().innerText()).includes('Hello from the first tab') && await p.evaluate(() => window.__turnErrorSeen) === false,
+  'then the queued message goes, once, with no error at any point')
+  await p.evaluate(() => window.__turnErrorWatch.disconnect())
+
+  // A page hidden while the other tab starts a turn (a phone asleep) follows that turn when it is shown again.
+  const setVisibility = (state) => p.evaluate((s) => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => s })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, state)
+  await setVisibility('hidden')
+  await msg2.fill('Second look from the other tab, take your time')
+  await p2.getByRole('button', { name: 'Send' }).click()
+  await p2.locator('.toolrun.live').getByText('Calling k8s_get_pods…').waitFor({ timeout: 5000 })
+  check(await p.getByRole('button', { name: 'Stop' }).count() === 0 && await p.getByText('Second look from the other tab').count() === 0,
+    "while hidden, the page has not seen the other tab's new turn")
+  await setVisibility('visible')
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ timeout: 5000 })
+  await p.locator('.bubble-agent').getByText('Done taking my time with "Second look').waitFor({ timeout: 15000 })
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(true, 'shown again, the page follows the running turn to its answer')
+  await p2.close()
+
+  // A send that fails before kagent accepts it: the error shows, the message is back in the queue (held, not in
+  // the transcript), and Retry sends it from there, once.
+  await msg.fill('Say hello, refuse this once')
+  await p.getByRole('button', { name: 'Send' }).click()
+  const turnErr = p.locator('.transcript .error')
+  await turnErr.waitFor({ timeout: 5000 })
+  await p.waitForTimeout(1000) // a held queue does not send by itself
+  const errShown = await turnErr.innerText()
+  const queueShown = await queued.innerText().catch(() => 'no queue')
+  check(errShown.includes('refused this message') && queueShown.includes('Say hello, refuse this once') &&
+    await userBubbles('Say hello, refuse this once') === 0 && queueShown.includes('The last turn failed'),
+  'a send that fails before kagent accepts it shows the error and waits at the front of the queue, held', () => `${errShown} | ${queueShown}`)
+  await turnErr.getByRole('button', { name: 'Retry' }).click()
+  await p.locator('.bubble-agent').getByText('for "Say hello, refuse this once"').waitFor({ timeout: 15000 })
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(await queued.count() === 0 && await turnErr.count() === 0 && await userBubbles('Say hello, refuse this once') === 1 &&
+    await p.locator('.bubble-agent').filter({ hasText: 'for "Say hello, refuse this once"' }).count() === 1,
+  'Retry sends it from the queue, and it is answered once')
+
+  // ---------- sign-in links (an MCP server's URL elicitation) ----------
+  const signin = p.getByRole('region', { name: 'Sign-in link' })
+  await msg.fill('Sign in and list the repos')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await signin.waitFor({ timeout: 15000 })
+  const link = await signin.getByRole('link').evaluate((a) => ({ href: a.href, target: a.target, rel: a.rel, text: a.textContent }))
+  const signinText = await signin.innerText()
+  check(link.target === '_blank' && link.rel === 'noopener noreferrer' && link.href === 'https://auth.github-mcp.example.com/login/device?code=FAKE-1234' &&
+    link.text.includes('auth.github-mcp.example.com') && signinText.includes('github-mcp asks you to open a link to continue') &&
+    signinText.includes('Sign in to GitHub so the agent can read your repositories.'),
+  "the sign-in card names the server, shows its message and the link's host, and opens it in a new tab (noopener noreferrer)", () => JSON.stringify({ link, signinText }))
+  check(await p.locator('.toolrun.live > summary').innerText() === 'Waiting for sign-in: github_list_repos',
+    `the tool line says it waits for the sign-in (${await p.locator('.toolrun.live > summary').innerText().catch(() => 'none')})`)
+  await p.waitForTimeout(300) // let the scroll settle
+  const signinClear = await p.evaluate(() => {
+    const btn = [...document.querySelectorAll('.question button')].pop().getBoundingClientRect()
+    return { btn: btn.bottom, composer: document.querySelector('.composer').getBoundingClientRect().top }
+  })
+  check(signinClear.btn <= signinClear.composer, `the sign-in buttons sit above the composer (${Math.round(signinClear.btn)} ≤ ${Math.round(signinClear.composer)})`)
+  await fits(p, 'sign-in card')
+  await shoot(p, 'phone-signin')
+  await signin.getByRole('button', { name: "I've finished" }).click()
+  await signin.waitFor({ state: 'detached', timeout: 15000 })
+  await p.locator('.bubble-agent').getByText('Signed in. kagent-dev has three repositories').waitFor({ timeout: 15000 })
+  await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(true, "I've finished resumes the turn")
+  await msg.fill('Sign in once more and list the repos')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await signin.getByRole('button', { name: 'Decline' }).click({ timeout: 15000 })
+  await signin.waitFor({ state: 'detached', timeout: 15000 })
+  await p.locator('.bubble-agent').getByText('Okay, without signing in I cannot list the repositories.').waitFor({ timeout: 15000 })
+  await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(true, 'Decline resumes the turn too')
+  // A tool approval that carries a sign-in link shows it above Approve / Reject.
+  await msg.fill('Sign in to GitHub, I approve')
+  await p.getByRole('button', { name: 'Send' }).click()
+  const linkedAsk = p.getByRole('region', { name: 'Approval needed' })
+  await linkedAsk.waitFor({ timeout: 15000 })
+  const askLink = linkedAsk.getByRole('link')
+  check(await askLink.count() === 1 && await askLink.getAttribute('target') === '_blank' && await askLink.getAttribute('rel') === 'noopener noreferrer' &&
+    (await linkedAsk.innerText()).includes('github-mcp asks you to open a link for github_list_repos'),
+  'a tool approval that carries a sign-in link shows the link above Approve')
+  await fits(p, 'approval with a sign-in link')
+  await linkedAsk.getByRole('button', { name: 'Approve' }).click()
+  await linkedAsk.waitFor({ state: 'detached', timeout: 15000 })
+  await p.locator('.bubble-agent').getByText('Signed in. kagent-dev has three repositories').nth(1).waitFor({ timeout: 15000 })
+  await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
+  check(true, 'approving it resumes the turn')
+
   // A call that runs 20 s or more shows how long it has run, and still does after a reload (from kagent's stored time).
   await msg.fill('Make a long call')
   await p.getByRole('button', { name: 'Send' }).click()

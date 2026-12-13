@@ -205,6 +205,18 @@ function chunks(text: string, count = 6): string[] {
 
 const wantsApproval = (text: string) => /\bapprove\b/i.test(text);
 const wantsQuestion = (text: string) => /\bask\b/i.test(text);
+/** A call that needs the reader at an MCP server's sign-in link (MCP URL elicitation). With "approve" as well, the
+ * link rides on a tool approval (as kagent sends it when it shares a pause with other calls); alone, it is a
+ * url_elicitation_request. */
+const wantsSignIn = (text: string) => /\bsign in\b/i.test(text);
+/** The first send of such a message fails before kagent accepts it (no task, no frame); a resend under the same
+ * messageId goes through. */
+const refusesOnce = (text: string) => /\brefuse this once\b/i.test(text);
+const SIGN_IN = {
+  server: "github-mcp",
+  message: "Sign in to GitHub so the agent can read your repositories.",
+  url: "https://auth.github-mcp.example.com/login/device?code=FAKE-1234",
+};
 
 // ---------------------------------------------------------------------------
 // Turns: a detached producer fanning frames out to any number of streams
@@ -252,7 +264,7 @@ const turns = new Map<string, Turn>();
 
 /** A pending HITL request, by task id. */
 interface Pending {
-  kind: "tool_approval" | "ask_user";
+  kind: "tool_approval" | "ask_user" | "url_elicitation";
   requestId: string;
   callId: string;
   tool: string;
@@ -260,11 +272,14 @@ interface Pending {
   script: Script;
 }
 const pending = new Map<string, Pending>();
+/** Message ids already refused once (see refusesOnce). */
+const refusedOnce = new Set<string>();
 
 export function resetA2A(): void {
   for (const turn of turns.values()) turn.abort.abort(new Error("reset"));
   turns.clear();
   pending.clear();
+  refusedOnce.clear();
 }
 
 function snapshot(task: Task): Task {
@@ -369,6 +384,23 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
   out.status(status(TaskState.WORKING));
   await out.pause(DELAY.tool);
 
+  if (wantsSignIn(prompt)) {
+    const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+    const tool = "github_list_repos";
+    const args = { owner: "kagent-dev" };
+    out.artifact(artifact([toolCall(callId, tool, args)]), false, true);
+    await out.pause(DELAY.tool);
+    const requestId = `adk-${uuidv4()}`;
+    const withApproval = wantsApproval(prompt);
+    pending.set(rec.task.id, { kind: withApproval ? "tool_approval" : "url_elicitation", requestId, callId, tool, args, script });
+    const text = `${SIGN_IN.server} asks you to open a link to continue: ${SIGN_IN.url}`;
+    out.finish(status(TaskState.INPUT_REQUIRED, agentMessage(rec.task, [textPart(text)], !hitlActive ? undefined : withApproval ? {
+      type: "tool_approval_request", hint: `Approval is required for tool(s): ${tool}`,
+      tools: [{ id: requestId, call_id: callId, name: tool, args, url_elicitation: { type: "url_elicitation_request", id: requestId, ...SIGN_IN } }],
+    } : { type: "url_elicitation_request", id: requestId, ...SIGN_IN })));
+    return;
+  }
+
   if (wantsApproval(prompt)) {
     const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
     const tool = "k8s_delete_pod";
@@ -425,7 +457,19 @@ async function runResume(out: Emitter, decision: Message, wait: Pending, payload
   out.status(status(TaskState.WORKING, decision));
   await out.pause(DELAY.tool);
 
-  if (wait.kind === "tool_approval") {
+  if (wait.kind === "url_elicitation" || (wait.kind === "tool_approval" && wait.tool === "github_list_repos")) {
+    const approvals = (payload.approvals as { id: string; approved: boolean }[] | undefined) ?? [];
+    const done = wait.kind === "url_elicitation" ? payload.action === "accept" : approvals.find((a) => a.id === wait.requestId)?.approved === true;
+    if (done) {
+      out.artifact(artifact([toolResult(wait.callId, wait.tool, { result: "kagent-dev/kagent, kagent-dev/tools, kagent-dev/website" })]), false, true);
+      await out.pause(DELAY.tool);
+      await out.stream("Signed in. kagent-dev has three repositories: kagent, tools and website.");
+    } else {
+      out.artifact(artifact([toolResult(wait.callId, wait.tool, { error: `error tool "${wait.tool}" needs a sign-in that was declined` })]), false, true);
+      await out.pause(DELAY.tool);
+      await out.stream("Okay, without signing in I cannot list the repositories.");
+    }
+  } else if (wait.kind === "tool_approval") {
     const approvals = (payload.approvals as { id: string; approved: boolean }[] | undefined) ?? [];
     const approved = approvals.find((a) => a.id === wait.requestId)?.approved === true;
     if (approved) {
@@ -522,7 +566,7 @@ function hitlPayload(message: Message): Json | undefined {
   const raw = (message.metadata as Json | undefined)?.[HITL_URI];
   if (!raw || typeof raw !== "object") return undefined;
   const type = (raw as Json).type;
-  return type === "tool_approval_response" || type === "ask_user_response" ? (raw as Json) : undefined;
+  return type === "tool_approval_response" || type === "ask_user_response" || type === "url_elicitation_response" ? (raw as Json) : undefined;
 }
 
 interface Prepared {
@@ -574,12 +618,21 @@ function prepareSend(tenant: string, message: Message | undefined, user: string,
     if (wait.kind === "ask_user" && (payload.type !== "ask_user_response" || payload.id !== wait.requestId)) {
       throw new ConnectError("ask_user_response does not answer the pending request", Code.InvalidArgument);
     }
+    if (wait.kind === "url_elicitation" && (payload.type !== "url_elicitation_response" || payload.id !== wait.requestId ||
+      !["accept", "decline", "cancel"].includes(String(payload.action)))) {
+      throw new ConnectError("url_elicitation_response does not answer the pending request", Code.InvalidArgument);
+    }
     user_.taskId = rec.task.id;
     pending.delete(rec.task.id);
     return { rec, opened: false, body: (out) => runResume(out, user_, wait, payload) };
   }
 
   if (open) throw turnActive();
+  const text = user_.parts.map((p) => (p.content.case === "text" ? p.content.value : "")).join(" ");
+  if (refusesOnce(text) && !refusedOnce.has(user_.messageId)) {
+    refusedOnce.add(user_.messageId);
+    throw new ConnectError("the fake runtime refused this message (it takes it the second time)", Code.Internal);
+  }
 
   const now = Date.now();
   const id = uuidv7(now);

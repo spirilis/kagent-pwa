@@ -1,10 +1,11 @@
-// A chat, full screen on phones: the transcript, then any question the agent is waiting on (tool approval or
-// ask-user), then the composer pinned to the bottom (above the keyboard: index.html asks for
+// A chat, full screen on phones: the transcript, then any question the agent is waiting on (tool approval, ask-user
+// or an MCP server's sign-in link), then the composer pinned to the bottom (above the keyboard: index.html asks for
 // interactive-widget=resizes-content). The conversation logic is kagent's own (vendored useConversation).
 // Swipe left/right for the next/previous chat of the list it was opened from: the agent's chats, Recent (?from=recent)
 // or a schedule's runs (?schedule=).
 // A message sent while the agent is still working waits in a queue (a dashed bubble, kept in this browser) and
-// goes when the turn ends; "Send now" stops the running turn and sends it at once.
+// goes when the turn ends; "Send now" stops the running turn and sends it at once. A message kagent did not accept
+// goes back to the front of the queue.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { errorText } from '../../api'
@@ -12,8 +13,9 @@ import { Back, Check, Cross, Down, Mic, Send, Stop, ToolIcon } from '../../compo
 import { Markdown } from '../../components/Markdown'
 import { useShell } from '../../components/Layout'
 import { reducedMotion, useSwipe } from '../../components/useSwipe'
+import { isApiError, TURN_ACTIVE } from '../../kagent/ApiError'
 import { useConversation } from '../../kagent/hooks/useConversation'
-import type { PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
+import type { HitlURLElicitation, PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
 import type { ConversationMessage, ConversationPart } from '../../kagent/conversation/types'
 import { randomId } from '../../kagent/randomId'
 import { useDictation, withSpoken } from '../../kagent/useDictation'
@@ -178,39 +180,60 @@ function ChatView() {
 
   // ---------- the queue ----------
   // Stop holds the queue (the reader wanted things to stop), as does a failed turn; sending or Send now
-  // releases it. A send kagent refuses as busy goes back to the front and is tried again after a pause
-  // (doubling up to 15 s) while the page follows the turn that is running.
+  // releases it. Each message goes under its queue item's id, and one kagent did not accept goes back to the
+  // front under the same id (kagent answers a resend of a message that did land with that message's own turn).
+  // A send refused as busy (a turn this page is not following: another tab's, or one started before a phone
+  // slept) stays quiet: the page follows that turn and tries again after a pause (doubling up to 15 s).
   const [held, setHeld] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [holdUntil, setHoldUntil] = useState(0)
+  // The queue item on its way that kagent has not accepted yet, and the one whose refusal is the failed turn on
+  // screen (it is back at the front of the queue, so Retry sends it from there).
+  const [sending, setSending] = useState<string | null>(null)
+  const [refusedHead, setRefusedHead] = useState<string | null>(null)
   const backoff = useRef(0)
   const flushing = useRef(false)
   const question = !!conv.pendingQuestion
   const working = busy || conv.turnPhase === 'sending' || conv.turnPhase === 'working'
   const failed = conv.turnPhase === 'failed'
+  if (!failed && refusedHead !== null) setRefusedHead(null)
+  const busyRefusal = failed && (sending !== null || refusedHead !== null) && turnActive(conv.turnError)
   const [, wake] = useState(0)
   useEffect(() => {
     if (holdUntil <= Date.now()) return
     const t = window.setTimeout(() => wake((n) => n + 1), holdUntil - Date.now() + 10)
     return () => window.clearTimeout(t)
   }, [holdUntil])
-  const refused = (text: string) => {
-    queue.add(text, true)
+  const { dismissFailure } = conv
+  useEffect(() => {
+    if (!busyRefusal) return
+    // The pause first, in the same update that clears the failure, so the queue does not go again at once.
     backoff.current = Math.min(backoff.current ? backoff.current * 2 : 2000, 15_000)
     setHoldUntil(Date.now() + backoff.current)
-  }
+    dismissFailure()
+    void refreshTranscript()
+  }, [busyRefusal, dismissFailure, refreshTranscript])
   // The send marks the turn started before it first waits, so the guard only has to cover the call itself
   // (held for the whole turn, it would miss the moment a stopped turn frees the queue).
-  const sendOne = async (text: string) => {
+  const sendOne = async (q: Queued) => {
     flushing.current = true
-    let sent: Promise<'sent' | 'busy'>
+    setSending(q.id)
+    let accepted: Promise<boolean>
     try {
-      sent = conv.send(text)
+      accepted = conv.sendQueued(q.text, undefined, () => setSending(null), q.id)
     } finally {
       flushing.current = false
     }
-    if ((await sent) === 'busy') refused(text)
-    else backoff.current = 0
+    const ok = await accepted
+    setSending(null)
+    if (ok) {
+      backoff.current = 0
+      return
+    }
+    // Not accepted (refused, failed before kagent took it, or stopped first): the hook has taken its bubble off
+    // the transcript, and it waits at the front of the queue again.
+    queue.add(q.text, true, q.id)
+    setRefusedHead(q.id)
   }
   const ready = !working && !question && !failed && !held && !stopping && !conv.isLoadingHistory && !conv.historyError &&
     holdUntil <= Date.now()
@@ -218,15 +241,32 @@ function ChatView() {
   useEffect(() => {
     if (!ready || !nextQueued || flushing.current) return
     queue.remove(nextQueued.id)
-    void sendOne(nextQueued.text)
+    void sendOne(nextQueued)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, nextQueued])
 
+  // A message while the agent asks something is the answer (queued sends never are).
+  const answer = async (text: string) => {
+    setRefusedHead(null)
+    await conv.send(text)
+  }
   const submit = async (text: string) => {
     setHeld(false)
-    // A message while the agent asks something is the answer; otherwise wait behind the turn and the queue.
-    if (!question && (working || queue.items.length > 0 || flushing.current || conv.isLoadingHistory)) return queue.add(text)
-    await sendOne(text)
+    if (question) return answer(text)
+    // Otherwise it waits behind the turn and the queue.
+    if (working || queue.items.length > 0 || flushing.current || conv.isLoadingHistory) return queue.add(text)
+    await sendOne({ id: randomId(), text })
+  }
+  // Retry: a message kagent never accepted is sent again from the front of the queue (or, if it was removed
+  // from there, the failure is only cleared: Dismiss); a turn that failed after it started is kagent's retry.
+  const retryDismisses = refusedHead !== null ? queue.items[0]?.id !== refusedHead : !!conv.retryDismisses
+  const retry = () => {
+    if (refusedHead !== null) {
+      if (queue.items[0]?.id === refusedHead) setHeld(false)
+      setRefusedHead(null)
+      conv.dismissFailure()
+    } else if (conv.retryDismisses) conv.dismissFailure()
+    else void conv.retry()
   }
   const stop = async () => {
     setHeld(true)
@@ -241,7 +281,7 @@ function ChatView() {
     if (question || failed || !working) {
       // Nothing to stop: send it now (while a question waits, it is the answer).
       queue.remove(id)
-      await sendOne(q.text)
+      await (question ? answer(q.text) : sendOne(q))
       return
     }
     // Stop the running turn, then the queue sends this one first. Held until kagent has the cancel, or the send
@@ -291,16 +331,14 @@ function ChatView() {
         {items.map((it, i) => it.kind === 'bubble'
           ? <Bubble key={it.key} m={it.message} />
           : <ToolActivity key={it.key} calls={it.calls} live={i === liveAt}
-              approval={i === liveAt && conv.pendingQuestion?.kind === 'tool_approval'} />)}
+              waiting={i === liveAt ? waitingFor(conv.pendingQuestion) : undefined} />)}
         {(conv.turnPhase === 'sending' || conv.turnPhase === 'working') && liveAt !== items.length - 1 ? (
           <div className="typing" role="status" aria-label="The agent is working"><span /><span /><span /></div>
         ) : null}
-        {conv.turnError && (
+        {conv.turnError && !busyRefusal && (
           <div className="error">
-            {errorText(conv.turnError)}{' '}
-            <button type="button" className="link-btn" onClick={() => void conv.retry().then((r) => {
-              if (r === 'busy') toast('The agent is still working on an earlier message.')
-            })}>Retry</button>
+            {turnActive(conv.turnError) ? 'The agent is still working on an earlier message.' : errorText(conv.turnError)}{' '}
+            <button type="button" className="link-btn" onClick={retry}>{retryDismisses ? 'Dismiss' : 'Retry'}</button>
           </div>
         )}
         {conv.pendingQuestion && <Question q={conv.pendingQuestion} conv={conv} />}
@@ -325,6 +363,9 @@ function ChatView() {
     </div>
   )
 }
+
+/** kagent refused a send because a turn is still running in this chat. */
+const turnActive = (e: Error | undefined) => isApiError(e) && e.reason === TURN_ACTIVE
 
 function Bubble({ m }: { m: ConversationMessage }) {
   return (
@@ -368,7 +409,13 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** One run of tool activity as a single bordered block. While its turn runs, the line says what is being
  * called and updates in place; afterwards it sums up. Counts of finished (green) and failed (red) calls show
  * only once one has failed. Tap it for each call with its arguments and result. */
-function ToolActivity({ calls, live, approval }: { calls: ToolCall[]; live: boolean; approval: boolean }) {
+/** What a live tool block says it waits for: a decision on the call, or the reader at a sign-in link. */
+function waitingFor(q: PendingRequest | undefined): 'approval' | 'sign-in' | undefined {
+  return q?.kind === 'tool_approval' ? 'approval' : q?.kind === 'url_elicitation' ? 'sign-in' : undefined
+}
+
+function ToolActivity({ calls, live, waiting }: { calls: ToolCall[]; live: boolean; waiting?: 'approval' | 'sign-in' }) {
+  const approval = !!waiting
   const t = tally(calls, live)
   const current = t.running.at(-1)
   // A call that runs long shows how long (from 20 s), so a slow tool reads as working, not stuck.
@@ -377,7 +424,7 @@ function ToolActivity({ calls, live, approval }: { calls: ToolCall[]; live: bool
     live && !approval && c?.status === 'running' && c.startedAt !== undefined && now - c.startedAt >= SHOW_ELAPSED_MS
       ? elapsed(now - c.startedAt) : undefined
   const line = !live ? `Used ${plural(t.total, 'tool')}`
-    : approval && current ? `Waiting for approval: ${current.name}`
+    : approval && current ? `Waiting for ${waiting}: ${current.name}`
     : current ? `Calling ${current.name}…`
     : `Used ${plural(t.total, 'tool')} so far…`
   const took = ran(current)
@@ -436,6 +483,12 @@ function Question({ q, conv }: { q: PendingRequest; conv: Conv }) {
             <pre>{JSON.stringify(t.args, null, 2)}</pre>
           </details>
         ))}
+        {q.tools.map((t) => t.urlElicitation && (
+          <div key={t.id} className="signin">
+            <p>{t.urlElicitation.server || 'An MCP server'} asks you to open a link for {t.name}; approve once you have finished there.</p>
+            <SignInLink e={t.urlElicitation} />
+          </div>
+        ))}
         <div className="row-actions">
           <button type="button" className="btn btn-ink" disabled={busy} onClick={() => act(() => conv.answerToolApproval(all(true)))}>
             <Check /> Approve
@@ -448,11 +501,44 @@ function Question({ q, conv }: { q: PendingRequest; conv: Conv }) {
     )
   }
   if (q.kind === 'ask_user') return <AskUser q={q} busy={busy} onAnswer={(a) => act(() => conv.answerQuestion(a))} />
+  if (q.kind === 'url_elicitation') {
+    return (
+      <section className="question" aria-label="Sign-in link">
+        <p className="eyebrow">Open a link</p>
+        <p>{q.server || 'An MCP server'} asks you to open a link to continue.</p>
+        <SignInLink e={q} />
+        <div className="row-actions">
+          <button type="button" className="btn btn-ink" disabled={busy} onClick={() => act(() => conv.answerUrlElicitation('accept'))}>
+            <Check /> I've finished
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => act(() => conv.answerUrlElicitation('decline'))}>
+            Decline
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={() => act(conv.dismissQuestion)}>Give up on it</button>
+        </div>
+      </section>
+    )
+  }
   return (
     <section className="question">
       <p>The agent is waiting for a reply. Answer below, or</p>
       <button type="button" className="btn" disabled={busy} onClick={() => act(conv.dismissQuestion)}>Give up on it</button>
     </section>
+  )
+}
+
+/** An MCP server's link (a sign-in, usually) and its message. Only the URL is a link: hitl.ts passed it through
+ * isSafeElicitationURL (https, or http on loopback, with a host and no user info). The host is shown in full, so
+ * the reader sees where it goes before tapping. */
+function SignInLink({ e }: { e: HitlURLElicitation }) {
+  const host = new URL(e.url).host
+  return (
+    <>
+      {e.message && <p className="signin-message">{e.message}</p>}
+      <a className="signin-link" href={e.url} target="_blank" rel="noopener noreferrer">
+        Open <span className="mono">{host}</span> ↗
+      </a>
+    </>
   )
 }
 
@@ -606,8 +692,9 @@ function useQueue(session: string) {
   }, [key, items])
   return {
     items,
-    add: (text: string, front = false) => setItems((xs) => {
-      const q = { id: randomId(), text }
+    add: (text: string, front = false, id = randomId()) => setItems((xs) => {
+      if (xs.some((q) => q.id === id)) return xs
+      const q = { id, text }
       return front ? [q, ...xs] : [...xs, q]
     }),
     remove: (id: string) => setItems((xs) => xs.filter((q) => q.id !== id)),

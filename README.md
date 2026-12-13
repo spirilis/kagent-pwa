@@ -3,7 +3,7 @@
 A phone-first web app for [kagent](https://kagent.dev), installable from Chrome on Android. The bottom bar holds
 **Chats** and **Schedules**; the ☰ menu holds the rest:
 
-- **Chats**: chat with your agents, with streamed answers, tool calls, tool approvals and questions from the agent. A message sent while the agent is still working is queued (a dashed bubble, kept in the browser) and goes when the turn ends; Send now stops the turn and sends it at once. A chat opened or reloaded mid-turn follows the running turn, and a tool call running 20 s or more shows how long it has run. A streaming answer keeps its newest words in view until you scroll up to read; then a round ↓ over the message box says more has arrived, and tapping it (or scrolling back to the bottom) follows the answer again. Tables in a reply wrap to fit the screen; double-tap one to stop it wrapping and scroll it sideways, and double-tap it again to wrap it. Only one table runs wide at a time: double-tapping another wraps the first. Tapping an agent's name on its chats page opens a read-only card with its details: system prompt, model config, template, MCP servers and egress policies.
+- **Chats**: chat with your agents, with streamed answers, tool calls, tool approvals and questions from the agent. A message sent while the agent is still working is queued (a dashed bubble, kept in the browser) and goes when the turn ends; Send now stops the turn and sends it at once. A message kagent does not take goes back to the front of the queue: one refused because another tab's turn is running waits quietly while the page follows that turn, and one that failed shows the error and goes again on Retry. When an MCP server needs you to sign in, the chat shows its link (it opens in a new tab, with the host shown in full) with I've finished and Decline; a tool approval that carries such a link shows it above Approve. A chat opened or reloaded mid-turn, or shown again after the phone slept, follows the running turn, and a tool call running 20 s or more shows how long it has run. A streaming answer keeps its newest words in view until you scroll up to read; then a round ↓ over the message box says more has arrived, and tapping it (or scrolling back to the bottom) follows the answer again. Tables in a reply wrap to fit the screen; double-tap one to stop it wrapping and scroll it sideways, and double-tap it again to wrap it. Only one table runs wide at a time: double-tapping another wraps the first. Tapping an agent's name on its chats page opens a read-only card with its details: system prompt, model config, template, MCP servers and egress policies.
   Swipe left or right to step through the list you opened the chat from: an agent's chats, Recent (every agent's,
   most recently used first) or a schedule's runs. How many chats Recent holds (1–100, 20 by default) is typed on Me and
   kept in the browser.
@@ -410,8 +410,13 @@ as needed. Plain HTTP on a LAN address is not a secure context, so Chrome hides 
 To test those, add the URL under `chrome://flags/#unsafely-treat-insecure-origin-as-secure` on the phone.
 
 The A2A conversation code (`web/src/kagent/conversation`, `hooks/useConversation.ts`) and the generated
-clients (`web/src/gen`) are vendored from kagent by `scripts/sync-kagent.py`, which also records the upstream
-commit; don't edit them here. The small hand-written shims next to them (`transport.ts`, `shareToken.ts`,
+clients (`web/src/gen`) are vendored from kagent by `scripts/sync-kagent.py` (`make sync`), which also records the
+upstream commit; don't edit them here. The script re-applies two local edits, each by exact replacement with a
+count check: `refreshTranscript` also follows a running turn (a woken phone, another tab's turn), and an artifact
+read from history takes its time from its timeline position (a running tool call's timer after a reload). If
+upstream moves either anchor, the script stops before writing anything and says to update it. It refuses a kagent
+tree with changes under `ui/src` or `go/api/gen`, and warns when its HEAD is on no remote branch. The small
+hand-written shims next to them (`transport.ts`, `shareToken.ts`,
 `runtimeConfig.ts`, `conversation/index.ts`) adapt that code to this app.
 
 ## Limitations

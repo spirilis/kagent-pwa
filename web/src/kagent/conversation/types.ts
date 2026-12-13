@@ -156,11 +156,6 @@ export interface SendMessageInput {
    * that declaration is forwarded as ordinary text and the agent answers nothing.
    */
   hitl?: Record<string, unknown>;
-  /**
-   * Follow this already-running turn (`SubscribeToTask`) instead of sending a message: the page was opened or
-   * reloaded while it ran. `text` is then ignored and nothing is sent.
-   */
-  attachTaskId?: string;
   /** Aborts the turn; the stream ends without an error event. */
   signal?: AbortSignal;
   /**
@@ -173,6 +168,8 @@ export interface SendMessageInput {
    * is accepted would run a turn the reader stopped.
    */
   stopResending?: AbortSignal;
+  /** Follows this running task with `SubscribeToTask` instead of sending a message. */
+  attachTo?: string;
 }
 
 /**
@@ -201,10 +198,7 @@ export interface ConversationHistory {
    * through the HITL extension — see `hitl.ts` for why that is not always.
    */
   awaitingReply?: PendingRequest;
-  /**
-   * The turn still running (submitted or working), when there is one: a page opened mid-turn follows it with
-   * `send({ attachTaskId })` instead of showing a finished-looking chat that refuses the next message.
-   */
+  /** A task still submitted or working, so a page opened mid-reply can re-attach to it. */
   runningTaskId?: string;
 }
 

@@ -1,3 +1,4 @@
+// Vendored from kagent ui/src/api/conversation/a2aGrpcConversationClient.ts with C1: an artifact's time from its timeline position (see scripts/sync-kagent.py).
 /**
  * The live conversation transport: A2A over gRPC-Web.
  *
@@ -74,7 +75,6 @@ import { fileNameFromUrl, isHttpUrl, LinkFile, mediaTypeOf } from "./attachments
 import { agentInstanceShareToken } from "../shareToken";
 import { interleaveTaskMessages } from "./transcriptOrder";
 import { serviceClient } from "../transport";
-import { randomId } from "../randomId";
 import type {
   ConversationClient,
   ConversationRef,
@@ -113,6 +113,9 @@ const REATTACH_LIMIT = 3;
  * that breaks sooner with nothing new in it counts towards `REATTACH_LIMIT`.
  */
 const REATTACH_HEALTHY_MS = 10_000;
+
+/** Re-attaches allowed per turn in total, so a task stuck in `working` cannot be followed forever. */
+const REATTACH_TOTAL_LIMIT = 20;
 
 /** The wait before the first re-attach after a failure, doubled for each one after. */
 const REATTACH_BACKOFF_MS = 500;
@@ -523,7 +526,6 @@ export class A2AGrpcConversationClient implements ConversationClient {
      * just saw rather than one from days ago.
      */
     let awaitingReply: PendingRequest | undefined;
-    // The turn still running, if any (the last such task, as for awaitingReply).
     let runningTaskId: string | undefined;
     let pageToken = "";
 
@@ -548,8 +550,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
             // tomorrow gets the same choices the reader who watched it park did.
             awaitingReply = pendingRequestFromStatus(task.id, task.status);
           }
-          const state = task.status?.state;
-          if (task.id && (state === TaskState.SUBMITTED || state === TaskState.WORKING)) runningTaskId = task.id;
+          if (task.id && ["submitted", "working"].includes(turnState(task.status?.state))) runningTaskId = task.id;
         }
 
         const next = response.nextPageToken;
@@ -596,10 +597,7 @@ export class A2AGrpcConversationClient implements ConversationClient {
         // under whatever it is sent as — so using it is what makes the reader's
         // own words survive a reload as the *same* message rather than a second
         // one that happens to say the same thing.
-        // Otherwise a random one, never a per-page counter: kagent answers a messageId the chat already
-        // holds (ErrMessageAccepted) by replaying that message's old turn, and a counter starts over at
-        // every page load.
-        messageId: input.messageId || randomId(),
+        messageId: input.messageId || nextId("msg"),
         role: Role.USER,
         parts: [
           ...(text ? [{ content: { case: "text" as const, value: text } }] : []),
@@ -658,12 +656,10 @@ export class A2AGrpcConversationClient implements ConversationClient {
     const artifacts = new Map<string, ConversationPart[]>();
 
     const options = this.callOptions(conversation, signal);
-    // Following a turn already running: read-only, so nothing is sent (or re-sent).
-    const attaching = input.attachTaskId || "";
     let stream: AsyncIterable<StreamFrame>;
     try {
-      stream = attaching
-        ? client.subscribeToTask({ tenant: conversation.agent, id: attaching }, options)
+      stream = input.attachTo
+        ? client.subscribeToTask({ tenant: conversation.agent, id: input.attachTo }, options)
         : client.sendStreamingMessage(request, options);
     } catch (error) {
       rethrowIfAborted(error, signal);
@@ -691,19 +687,21 @@ export class A2AGrpcConversationClient implements ConversationClient {
      * send that finds it reverts it, and the same message ID can never be accepted
      * twice. Once a frame has arrived, the message was accepted and is never re-sent.
      */
-    let taskId = attaching;
+    let taskId = input.attachTo ?? "";
     let settled = false;
     const follow = async function* (): AsyncGenerator<StreamFrame> {
       const resendUntil = Date.now() + UNACCEPTED_SEND_WINDOW_MS;
       let resendWait = 0;
       let received = false;
+      let lastCase: string | undefined;
       let source = stream;
-      for (let failures = 0; ; ) {
+      for (let failures = 0, reattached = 0; ; ) {
         const opened = Date.now();
         let progressed = false;
         try {
           for await (const frame of source) {
             received = true;
+            lastCase = frame.payload.case;
             if (frame.payload.case !== "task") progressed = true;
             const event = frame.payload.value as
               | { id?: string; taskId?: string; status?: TaskStatus }
@@ -715,9 +713,12 @@ export class A2AGrpcConversationClient implements ConversationClient {
             }
             yield frame;
           }
-          return;
+          // A stream that closes cleanly before its task is settled is cut short, unless it ended on a message reply.
+          if (settled || taskId === "" || signal?.aborted || lastCase === "message") return;
+          throw new ConnectError("The stream ended before the task finished.", Code.Unavailable);
         } catch (error) {
-          const resendAfter = received || attaching ? undefined : unacceptedSendRetryMs(error);
+          // Following a task sent nothing, so there is nothing to re-send.
+          const resendAfter = received || input.attachTo ? undefined : unacceptedSendRetryMs(error);
           // A stopped message is never sent again: each refusal proved the last
           // attempt was not accepted, so ending here leaves nothing running.
           if (resendAfter !== undefined && !signal?.aborted && !stopResending?.aborted) {
@@ -734,12 +735,13 @@ export class A2AGrpcConversationClient implements ConversationClient {
             continue;
           }
           if (!received && !signal?.aborted && a2aRefusal(error)?.metadata.reason === TURN_ACTIVE) {
-            throw refusedSendError(error, TURN_ACTIVE, "The agent is still working on an earlier message.");
+            throw refusedSendError(error, TURN_ACTIVE);
           }
           if (progressed || Date.now() - opened >= REATTACH_HEALTHY_MS) failures = 0;
           failures += 1;
+          reattached += 1;
           const reattach = !signal?.aborted && taskId !== "" && !settled
-            && failures <= REATTACH_LIMIT && isBrokenTransport(error);
+            && failures <= REATTACH_LIMIT && reattached <= REATTACH_TOTAL_LIMIT && isBrokenTransport(error);
           if (!reattach) throw error;
           await pause(REATTACH_BACKOFF_MS * 2 ** (failures - 1), signal);
           source = client.subscribeToTask({ tenant: conversation.agent, id: taskId }, options);
@@ -1012,6 +1014,9 @@ export function messagesFromTask(task: A2ATask): ConversationMessage[] {
       pendingQuestions.set(request.requestId, request);
       return;
     }
+
+    // Its text is protocol fallback too; the response's own text records the outcome.
+    if (request?.kind === "url_elicitation") return;
 
     const decisions = readToolApprovalResponse(message.metadata, message.extensions);
     const answer = readAskUserResponse(message.metadata, message.extensions);

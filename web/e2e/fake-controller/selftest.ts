@@ -177,6 +177,43 @@ async function main(): Promise<void> {
   });
   check(answered.task.status?.state === TaskState.COMPLETED, "answer resumes to COMPLETED");
 
+  console.log("HITL sign-in link (URL elicitation)");
+  for (const action of ["accept", "decline"] as const) {
+    const link = await stream(tenant, session.id, "Sign in and list the repos");
+    const req = link.task.status?.message?.metadata?.[HITL] as { type?: string; id?: string; server?: string; url?: string } | undefined;
+    check(link.task.status?.state === TaskState.INPUT_REQUIRED && req?.type === "url_elicitation_request" && req.id && req.server === "github-mcp" &&
+      req.url?.startsWith("https://"), "parks with url_elicitation_request (server, https url)");
+    await expectCode(stream(tenant, session.id, "done", { taskId: link.task.id, metadata: { [HITL]: { type: "url_elicitation_response", id: "other", action } } }),
+      Code.InvalidArgument, "a response to another request is refused");
+    const back = await stream(tenant, session.id, action === "accept" ? "Finished at the link" : "Did not complete the link", {
+      taskId: link.task.id, metadata: { [HITL]: { type: "url_elicitation_response", id: req!.id!, action } },
+    });
+    const said = back.task.artifacts.at(-1)?.parts[0]?.content;
+    check(back.task.status?.state === TaskState.COMPLETED && said?.case === "text" && said.value.startsWith(action === "accept" ? "Signed in" : "Okay, without"),
+      `${action} resumes the same task to COMPLETED`);
+  }
+  const linked = await stream(tenant, session.id, "Sign in, I approve");
+  const linkedTools = (linked.task.status?.message?.metadata?.[HITL] as { type?: string; tools?: { id: string; url_elicitation?: { url?: string } }[] } | undefined);
+  check(linked.task.status?.state === TaskState.INPUT_REQUIRED && linkedTools?.type === "tool_approval_request" && linkedTools.tools?.[0].url_elicitation?.url?.startsWith("https://"),
+    "with approve, the link rides on a tool approval");
+  const linkedDone = await stream(tenant, session.id, "Approved", {
+    taskId: linked.task.id, metadata: { [HITL]: { type: "tool_approval_response", approvals: [{ id: linkedTools!.tools![0].id, approved: true }] } },
+  });
+  check(linkedDone.task.status?.state === TaskState.COMPLETED, "approving it resumes to COMPLETED");
+
+  console.log("a send that fails before it is accepted");
+  const tasksBefore = (await client(A2AService).listTasks({ tenant, contextId: session.id }, alice)).tasks.length;
+  const onceId = crypto.randomUUID();
+  const once = () => client(A2AService).sendStreamingMessage({ tenant, message: {
+    messageId: onceId, role: Role.USER, contextId: session.id, parts: [{ content: { case: "text", value: "Hello, refuse this once" } }],
+  } }, alice);
+  await expectCode((async () => { for await (const _ of once()) void _; })(), Code.Internal, "the first send is refused before any frame");
+  check((await client(A2AService).listTasks({ tenant, contextId: session.id }, alice)).tasks.length === tasksBefore, "and leaves no task");
+  const again: StreamResponse[] = [];
+  for await (const f of once()) again.push(f);
+  check((again.at(-1)?.payload.value as Task | undefined)?.status?.state === TaskState.COMPLETED &&
+    (await client(A2AService).listTasks({ tenant, contextId: session.id }, alice)).tasks.length === tasksBefore + 1, "the same message id goes through the second time, once");
+
   console.log("HITL rejection, cancel, subscribe, no-extension");
   const parked2 = await stream(tenant, session.id, "approve a restart");
   const tools2 = (parked2.task.status?.message?.metadata?.[HITL] as { tools: { id: string }[] }).tools;

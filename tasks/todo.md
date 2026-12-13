@@ -878,15 +878,15 @@ adopt kagent's chat code and port the chat page; add UpgradeSession in the same 
 - [x] `web/src/gen` and `internal/gen/kagent/api/v1` at a7d19c0; builds and checks pass with the old chat code
 
 ### 2. kagent's chat code and the chat page
-- [ ] `scripts/sync-kagent.py`: re-apply two local edits with count checks (P1: `refreshTranscript` follows a
+- [x] `scripts/sync-kagent.py`: re-apply two local edits with count checks (P1: `refreshTranscript` follows a
       running turn; C1: an artifact's time from its timeline position); refuse a dirty kagent tree; warn when
       HEAD is on no remote branch; the docstring no longer says "verbatim"
-- [ ] `ChatPage.tsx`: the queue sends with `sendQueued` under the item's id; a busy refusal stays quiet and
+- [x] `ChatPage.tsx`: the queue sends with `sendQueued` under the item's id; a busy refusal stays quiet and
       follows the running turn; a message never accepted returns to the queue; Retry / Dismiss
-- [ ] Sign-in links (`url_elicitation`): a card, and the link on a tool approval that carries one
-- [ ] Fake controller and smoke: busy refusal from a second page, a hidden page shown again, a send that
+- [x] Sign-in links (`url_elicitation`): a card, and the link on a tool approval that carries one
+- [x] Fake controller and smoke: busy refusal from a second page, a hidden page shown again, a send that
       fails before acceptance, the sign-in card
-- [ ] `Chart.yaml` 0.1.30, README
+- [x] `Chart.yaml` 0.1.30, README
 
 ### 3. Update a chat to the agent's latest revision
 - [ ] Proxy allowlist: `SessionService/UpgradeSession` (update, sessions), with a test
@@ -896,3 +896,16 @@ adopt kagent's chat code and port the chat page; add UpgradeSession in the same 
 ### Not doing
 - Files in the composer, restore-to-composer on Stop, `RevertSession`, share links and their polling.
 - Offering P1 and C1 to kagent: later, and then both patches go away.
+
+**Review (0.1.30, part 2).** `make sync` now re-applies P1 and C1 by exact replacement with a count check, after
+checking every anchor (and the `attachments.ts` cut) before it writes anything. Two runs give no diff. With an
+anchor altered in a scratch kagent tree it exits 1 ("changed upstream: update this script") and leaves the app
+untouched. A dirty kagent tree is refused. Every vendored file except the three edited ones is byte-identical to
+a7d19c0. The chat page sends with `sendQueued` under the queue item's id. A send that was not accepted goes back
+to the front under the same id. A busy refusal is hidden from the first render; the page waits 2 s → 15 s and
+follows the running turn through P1. Retry after a pre-acceptance failure sends the item from the queue, or reads
+Dismiss if the item was removed. Typed text while a question waits still goes through `conv.send`, because
+`sendQueued` never answers a question. Sign-in links show as a card, and as a link on a tool approval; the live
+tool line reads "Waiting for sign-in". The fake has a sign-in turn (alone, or on an approval) and a send that is
+refused once. Checks: tsc, `make test`, go vet, the fake selftest (74 checks) and the smoke (283 PASS, 0 FAIL,
+16 of them new).
