@@ -541,6 +541,11 @@ const turnActive = () =>
 const isOpen = (s: TaskState | undefined) =>
   s === TaskState.SUBMITTED || s === TaskState.WORKING || s === TaskState.INPUT_REQUIRED || s === TaskState.AUTH_REQUIRED;
 
+/** The state of the chat's open task (a turn running, or parked on a question), if it has one. */
+export function openTaskState(sessionId: string): TaskState | undefined {
+  return tasksOf(sessionId).find((r) => isOpen(r.task.status?.state))?.task.status?.state;
+}
+
 function tasksOf(sessionId: string): TaskRecord[] {
   return [...state.tasks.values()].filter((r) => r.sessionId === sessionId).sort((a, b) => (a.task.id < b.task.id ? -1 : 1));
 }

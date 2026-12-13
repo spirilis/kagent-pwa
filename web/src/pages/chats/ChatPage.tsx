@@ -21,6 +21,7 @@ import { randomId } from '../../kagent/randomId'
 import { useDictation, withSpoken } from '../../kagent/useDictation'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_pb'
+import { RuntimeOperation } from '../../gen/kagent/api/v1/runtime_pb'
 import { rpc } from '../../rpc'
 import { useExecutions } from '../schedules/schedules'
 import { useAgentSessions, useRecentChats, type Chat } from './sessions'
@@ -75,6 +76,8 @@ function ChatView() {
   const meta = useQuery({
     queryKey: ['session', session],
     queryFn: async () => (await rpc(SessionService).getSession({ sessionId: session })).session,
+    // Being updated from another device: read it again until that ends.
+    refetchInterval: (q) => (q.state.data?.operation === RuntimeOperation.UPGRADE ? 3000 : false),
   })
   const busy = conv.phase === 'streaming'
   // The tool block of the turn in progress (after the reader's last message) updates in place; earlier ones
@@ -178,6 +181,32 @@ function ChatView() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [busy, refreshTranscript])
 
+  // ---------- update the chat to the agent's latest revision ----------
+  // The agent has changed since the chat started (kagent sets availableRevision): Update chat moves it over
+  // (UpgradeSession, up to 2 minutes on the server). Not while a turn runs, a question waits or the queue is
+  // sending (kagent refuses the first two); the queue waits while it runs, here or on another device.
+  const [updatingHere, setUpdatingHere] = useState(false)
+  const updating = updatingHere || meta.data?.operation === RuntimeOperation.UPGRADE
+  const update = async () => {
+    setUpdatingHere(true)
+    try {
+      const res = await rpc(SessionService).upgradeSession({ sessionId: session }, { timeoutMs: 150_000 })
+      if (res.session) qc.setQueryData<Session>(['session', session], res.session)
+      toast('Chat updated')
+    } catch (e) {
+      toast(errorText(e))
+    } finally {
+      setUpdatingHere(false)
+    }
+  }
+  // A finished turn may have been the first since the agent changed: read the session again.
+  const turnRunning = busy || conv.turnPhase === 'sending' || conv.turnPhase === 'working'
+  const wasRunning = useRef(turnRunning)
+  useEffect(() => {
+    if (wasRunning.current && !turnRunning) void qc.invalidateQueries({ queryKey: ['session', session] })
+    wasRunning.current = turnRunning
+  }, [turnRunning, qc, session])
+
   // ---------- the queue ----------
   // Stop holds the queue (the reader wanted things to stop), as does a failed turn; sending or Send now
   // releases it. Each message goes under its queue item's id, and one kagent did not accept goes back to the
@@ -235,7 +264,7 @@ function ChatView() {
     queue.add(q.text, true, q.id)
     setRefusedHead(q.id)
   }
-  const ready = !working && !question && !failed && !held && !stopping && !conv.isLoadingHistory && !conv.historyError &&
+  const ready = !working && !question && !failed && !held && !stopping && !updating && !conv.isLoadingHistory && !conv.historyError &&
     holdUntil <= Date.now()
   const nextQueued = queue.items[0]
   useEffect(() => {
@@ -254,7 +283,7 @@ function ChatView() {
     setHeld(false)
     if (question) return answer(text)
     // Otherwise it waits behind the turn and the queue.
-    if (working || queue.items.length > 0 || flushing.current || conv.isLoadingHistory) return queue.add(text)
+    if (working || updating || queue.items.length > 0 || flushing.current || conv.isLoadingHistory) return queue.add(text)
     await sendOne({ id: randomId(), text })
   }
   // Retry: a message kagent never accepted is sent again from the front of the queue (or, if it was removed
@@ -295,6 +324,7 @@ function ChatView() {
     }
   }
   const queueHint = stopping ? 'Stopping the current turn…'
+    : updating ? 'Sends once the chat is updated.'
     : question ? 'Queued until you answer the question above.'
     : failed ? 'The last turn failed, so the queue waits. Send now sends one.'
     : held ? 'Stopped, so the queue waits. Send now sends one.'
@@ -303,25 +333,34 @@ function ChatView() {
 
   return (
     <div className="chat">
-      <header className="topbar chat-top">
-        {schedule ? (
-          <Link className="icon-btn" to={`/schedules/${schedule}`} aria-label="Back to the schedule"><Back /></Link>
-        ) : from === 'recent' ? (
-          <Link className="icon-btn" to="/chats" aria-label="Back to recent chats"><Back /></Link>
-        ) : (
-          <Link className="icon-btn" to={`/chats/${ns}/${agent}`} aria-label={`Back to ${agent}`}><Back /></Link>
+      <div className="chat-head">
+        <header className="topbar chat-top">
+          {schedule ? (
+            <Link className="icon-btn" to={`/schedules/${schedule}`} aria-label="Back to the schedule"><Back /></Link>
+          ) : from === 'recent' ? (
+            <Link className="icon-btn" to="/chats" aria-label="Back to recent chats"><Back /></Link>
+          ) : (
+            <Link className="icon-btn" to={`/chats/${ns}/${agent}`} aria-label={`Back to ${agent}`}><Back /></Link>
+          )}
+          <button type="button" className="chat-title" aria-label={`Rename chat ${meta.data?.name || 'New chat'}`}
+            onClick={() => void rename()}>
+            <span className="row-name one-line">{meta.data?.name || 'New chat'}</span>
+            <span className="row-meta one-line">{agent}</span>
+          </button>
+          {sib.total > 1 && (
+            <span className="chat-pos">
+              <span className="sr-only">{schedule ? 'Run' : 'Chat'} </span>{sib.index + 1} of {sib.total}
+            </span>
+          )}
+        </header>
+        {meta.data?.availableRevision && (
+          <UpdateNotice agent={agent} updating={updating} onUpdate={() => void update()}
+            blocked={working ? 'Wait for the agent to finish.'
+              : question ? 'Answer the question first.'
+              : queue.items.length > 0 && !held && !failed ? 'Wait for the queued messages to go.'
+              : undefined} />
         )}
-        <button type="button" className="chat-title" aria-label={`Rename chat ${meta.data?.name || 'New chat'}`}
-          onClick={() => void rename()}>
-          <span className="row-name one-line">{meta.data?.name || 'New chat'}</span>
-          <span className="row-meta one-line">{agent}</span>
-        </button>
-        {sib.total > 1 && (
-          <span className="chat-pos">
-            <span className="sr-only">{schedule ? 'Run' : 'Chat'} </span>{sib.index + 1} of {sib.total}
-          </span>
-        )}
-      </header>
+      </div>
       <div ref={strip} className={`transcript${entered ? ` enter-${entered}` : ''}`} aria-label="Transcript" aria-live="polite">
         {conv.isLoadingHistory && <p className="hint center">Loading…</p>}
         {conv.historyError && <p className="error">{errorText(conv.historyError)}</p>}
@@ -361,6 +400,20 @@ function ChatView() {
       <Composer busy={working} onSend={submit} onStop={stop} onJump={behind ? jump : undefined}
         waiting={!!conv.pendingQuestion && conv.pendingQuestion.kind !== 'unknown'} />
     </div>
+  )
+}
+
+/** The agent has changed since this chat started: one line under the top bar, with Update chat (or why not yet). */
+function UpdateNotice({ agent, updating, blocked, onUpdate }: { agent: string; updating: boolean; blocked?: string; onUpdate: () => void }) {
+  return (
+    <section className="chat-notice" aria-label="Agent changed">
+      <p className="chat-notice-text" role="status">{updating ? 'Updating…' : `${agent} has changed since this chat started.`}</p>
+      {!updating && (
+        <button type="button" className="btn btn-sm" disabled={!!blocked} aria-describedby={blocked ? 'update-blocked' : undefined}
+          onClick={onUpdate}>Update chat</button>
+      )}
+      {!updating && blocked && <p id="update-blocked" className="hint chat-notice-why">{blocked}</p>}
+    </section>
   )
 }
 

@@ -93,3 +93,24 @@ func TestProxyReadsAllOfAListSessionsBody(t *testing.T) {
 		}
 	}
 }
+
+// Update chat calls UpgradeSession, which goes through; RevertSession, which the UI does not offer, stays refused
+// before it reaches the controller.
+func TestProxyAllowsUpgradeSessionNotRevertSession(t *testing.T) {
+	h, fc := newServer(t, upstream.ModeTrustedProxy)
+	tok, _ := login(t, h, "alice", pw)
+	for method, allowed := range map[string]bool{"UpgradeSession": true, "RevertSession": false} {
+		fc.mu.Lock()
+		fc.last = nil
+		fc.mu.Unlock()
+		rec := do(h, "POST", "/api/kagent.api.v1.SessionService/"+method, tok,
+			map[string]string{"Content-Type": "application/grpc-web+proto"}, "")
+		forwarded := fc.last != nil
+		if allowed && (rec.Header().Get("Grpc-Status") != "0" || !forwarded) {
+			t.Errorf("%s: grpc-status %q, forwarded %v; want it forwarded", method, rec.Header().Get("Grpc-Status"), forwarded)
+		}
+		if !allowed && (rec.Header().Get("Grpc-Status") != "12" || forwarded) { // 12: Unimplemented
+			t.Errorf("%s: grpc-status %q, forwarded %v; want refused", method, rec.Header().Get("Grpc-Status"), forwarded)
+		}
+	}
+}

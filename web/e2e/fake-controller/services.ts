@@ -40,8 +40,9 @@ import {
   type K8sObject,
   type SessionRow,
 } from "./data";
-import { createSessionRow, seedConversation } from "./a2a";
-import { KAGENT_API_VERSION, clone, invalid, isUuid, json, nextCronTime, notFound, page, requireRef, structured, ts, uuidv7 } from "./util";
+import { createSessionRow, openTaskState, seedConversation } from "./a2a";
+import { TaskState } from "../../src/gen/a2a_pb";
+import { KAGENT_API_VERSION, clone, invalid, isUuid, json, nextCronTime, notFound, page, requireRef, sleep, structured, ts, uuidv7 } from "./util";
 
 export const START = new Date();
 
@@ -292,8 +293,19 @@ export const modelService: Partial<ServiceImpl<typeof ModelService>> = {
 // Sessions
 // ---------------------------------------------------------------------------
 
+/** How long the fake takes to move a chat to a new revision: long enough to see "Updating…". */
+const UPGRADE_MS = 600;
+
+/** The agent's latest successful revision, when it differs from the one the chat was prepared with. */
+function availableRevision(row: SessionRow): string {
+  const agent = state.agents.get(refKey(row.agent.namespace, row.agent.name));
+  const latest = String((agent?.status as Json | undefined)?.latestSuccessfulRevision ?? "");
+  return latest && latest !== row.preparedRevision ? latest : "";
+}
+
 function sessionMessage(row: SessionRow, user: string) {
   return {
+    availableRevision: availableRevision(row),
     id: row.id,
     contextId: row.id,
     creator: reportedCreator(row.creator, user),
@@ -357,6 +369,25 @@ export const sessionService: Partial<ServiceImpl<typeof SessionService>> = {
     const row = ownedSession(request.sessionId, user);
     row.name = requireName(request.name);
     row.updatedAt = Date.now();
+    return { session: sessionMessage(row, user) };
+  },
+  // kagent's UpgradeSession (service/session/upgrade.go): refused while a turn runs or waits for an answer; a chat
+  // already on the latest revision comes back unchanged; otherwise it moves to that revision (a short pause
+  // stands in for the runtime being prepared).
+  async upgradeSession(request, context) {
+    const user = caller(context).user;
+    const row = ownedSession(request.sessionId, user);
+    const open = openTaskState(row.id);
+    if (open === TaskState.INPUT_REQUIRED || open === TaskState.AUTH_REQUIRED) {
+      throw new ConnectError("session is waiting for input or approval; answer or cancel it first", Code.FailedPrecondition);
+    }
+    if (open !== undefined) throw new ConnectError("session has a turn in progress", Code.FailedPrecondition);
+    const latest = availableRevision(row);
+    if (latest) {
+      await sleep(UPGRADE_MS, context.signal);
+      row.preparedRevision = latest;
+      row.updatedAt = Date.now();
+    }
     return { session: sessionMessage(row, user) };
   },
   deleteSession(request, context) {

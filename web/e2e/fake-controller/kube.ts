@@ -11,7 +11,7 @@
  *
  * Test hooks: GET /fake/secrets → every Secret with its data decoded, so a test can see what was written;
  * GET /fake/leases → every Lease; GET /fake/{agents|agenttemplates}/{ns}/{name} → the stored object; POST to the
- * same path → a change made elsewhere (kubectl edit): its generation is bumped.
+ * same path → a change made elsewhere (kubectl edit): its generation is bumped (and a ready agent gets a new revision).
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { refKey, state } from "./data";
@@ -78,6 +78,11 @@ export function handleKube(req: IncomingMessage, res: ServerResponse, path: stri
     if (!o) status(res, 404, "NotFound", `${obj[1]} "${obj[3]}" not found`);
     else if (req.method === "POST") {
       o.metadata.generation = (o.metadata.generation ?? 1) + 1;
+      // An agent that is ready gets a new revision, as an edit does once kagent has prepared it: its chats are
+      // then offered an update.
+      if (obj[1] === "agents" && o.status?.latestSuccessfulRevision) {
+        o.status = { ...o.status, desiredRevision: `rev-edited-${o.metadata.generation}`, latestSuccessfulRevision: `rev-edited-${o.metadata.generation}` };
+      }
       send(res, 200, o);
     } else send(res, 200, o);
     return true;

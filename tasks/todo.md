@@ -889,9 +889,9 @@ adopt kagent's chat code and port the chat page; add UpgradeSession in the same 
 - [x] `Chart.yaml` 0.1.30, README
 
 ### 3. Update a chat to the agent's latest revision
-- [ ] Proxy allowlist: `SessionService/UpgradeSession` (update, sessions), with a test
-- [ ] `ChatPage.tsx`: the notice and **Update chat** when `availableRevision` is set
-- [ ] Fake controller (`availableRevision`, `upgradeSession`), selftest, smoke, README
+- [x] Proxy allowlist: `SessionService/UpgradeSession` (update, sessions), with a test
+- [x] `ChatPage.tsx`: the notice and **Update chat** when `availableRevision` is set
+- [x] Fake controller (`availableRevision`, `upgradeSession`), selftest, smoke, README
 
 ### Not doing
 - Files in the composer, restore-to-composer on Stop, `RevertSession`, share links and their polling.
@@ -909,3 +909,18 @@ Dismiss if the item was removed. Typed text while a question waits still goes th
 tool line reads "Waiting for sign-in". The fake has a sign-in turn (alone, or on an approval) and a send that is
 refused once. Checks: tsc, `make test`, go vet, the fake selftest (74 checks) and the smoke (283 PASS, 0 FAIL,
 16 of them new).
+
+**Review (0.1.30, part 3).** The proxy lets `SessionService/UpgradeSession` through as (update, sessions). A Go
+test checks that it is forwarded and that `RevertSession` is still refused (Unimplemented, never forwarded). When
+kagent sets `availableRevision`, the chat shows a notice in a sticky block with the top bar: "*agent* has changed
+since this chat started." with **Update chat**. The button is disabled with the reason while a turn runs, a
+question waits or the queue is sending. The call is `upgradeSession` with a 150 s timeout. While it runs, or while
+the session's operation is UPGRADE (re-read every 3 s then), the notice reads "Updating…" and the queue and the
+composer wait. On success the session query takes the returned session and a "Chat updated" toast shows; on
+failure the toast carries the server's message and the notice stays. The session is re-read when a turn ends, so
+the notice appears without a reload. The fake derives `availableRevision` and has `upgradeSession` (refused during
+a turn and while a question waits, with kagent's messages). Its `POST /fake/agents/{ns}/{name}` now also gives a
+ready agent a new revision. The connection-banner step of the smoke had a race: the app retries a failed query
+once after about a second, that retry could land after the unroute, and the banner then recovered before Retry
+was pressed. It now waits 2 s before the unroute. Checks: go vet, go test, `make test`, tsc, the fake selftest
+(82 checks) and the smoke (290 PASS, 0 FAIL; 7 new).

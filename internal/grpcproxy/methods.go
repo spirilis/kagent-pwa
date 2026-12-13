@@ -38,6 +38,9 @@ var Methods = map[string]Method{
 	kagent + "SessionService/ListSessions":      {"list", "sessions", false},
 	kagent + "SessionService/UpdateSessionName": {"update", "sessions", false},
 	kagent + "SessionService/DeleteSession":     {"delete", "sessions", false},
+	// Moves a chat to its agent's latest revision (kagent's own policy: AccessUpdate). One unary call the controller
+	// bounds at 2 minutes; the browser gives it 150 s. RevertSession stays off: the UI does not offer it.
+	kagent + "SessionService/UpgradeSession": {"update", "sessions", false},
 
 	kagent + "ScheduledRunService/CreateScheduledRun":         {"create", "scheduledruns", false},
 	kagent + "ScheduledRunService/GetScheduledRun":            {"get", "scheduledruns", false},

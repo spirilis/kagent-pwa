@@ -703,6 +703,45 @@ try {
   await p.getByRole('status', { name: 'The agent is working' }).waitFor({ state: 'detached', timeout: 15000 })
   check(true, 'approving it resumes the turn')
 
+  // ---------- update a chat to the agent's latest revision ----------
+  const notice = p.getByRole('region', { name: 'Agent changed' })
+  const updateBtn = notice.getByRole('button', { name: 'Update chat' })
+  check(await notice.count() === 0, "a chat on its agent's latest revision offers no update")
+  await fetch(FAKE + '/fake/agents/kagent/k8s-agent', { method: 'POST' }) // edited elsewhere: a new revision
+  await msg.fill('Quick check on the pods')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  await notice.waitFor({ timeout: 5000 })
+  check((await notice.innerText()).includes('k8s-agent has changed since this chat started.') && await updateBtn.isEnabled(),
+    'after the agent is edited, the notice appears when a turn ends (no reload), with Update chat')
+  await fits(p, 'update notice')
+  const noticeAt = await notice.evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), bar: Math.round(document.querySelector('.chat-top').getBoundingClientRect().bottom), scrolled: Math.round(window.scrollY) }
+  })
+  check(noticeAt.scrolled > 0 && Math.abs(noticeAt.top - noticeAt.bar) <= 1 && noticeAt.bottom < 300,
+    `scrolled to the newest message, the notice stays just under the top bar (${JSON.stringify(noticeAt)})`)
+  await shoot(p, 'phone-update-notice')
+  await msg.fill('Once more, take your time')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await slowCall()
+  check(await updateBtn.isDisabled() && (await notice.innerText()).includes('Wait for the agent to finish.'), 'mid-turn, Update chat is disabled and says why')
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  await updateBtn.click()
+  await notice.getByText('Updating…').waitFor({ timeout: 2000 })
+  await toast(p, 'Chat updated')
+  await notice.waitFor({ state: 'detached', timeout: 5000 })
+  await p.reload()
+  await p.locator('.bubble-agent').last().waitFor()
+  await p.waitForTimeout(500) // the session read
+  check(await notice.count() === 0, 'Update chat shows Updating…, then "Chat updated", and the notice is gone (also after a reload)')
+  await fetch(FAKE + '/fake/agents/kagent/k8s-agent', { method: 'POST' })
+  await p.reload()
+  await notice.waitFor({ timeout: 5000 })
+  check(true, 'a chat opened after its agent changed shows the notice at once')
+  await updateBtn.click()
+  await notice.waitFor({ state: 'detached', timeout: 5000 })
+
   // A call that runs 20 s or more shows how long it has run, and still does after a reload (from kagent's stored time).
   await msg.fill('Make a long call')
   await p.getByRole('button', { name: 'Send' }).click()
@@ -1519,6 +1558,9 @@ try {
   await listRun()
   await p.getByText("Can't reach the server").waitFor({ timeout: 15000 })
   check(true, 'a call with no answer says the server cannot be reached')
+  // A failed query is retried once after about a second (App.tsx); let that retry fail too, or it lands after the
+  // unroute, answers, and the banner recovers before Retry can be pressed.
+  await p.waitForTimeout(2000)
   await p.unroute('**/api/kagent.api.v1.**', dead)
   await banner.getByRole('button', { name: 'Retry' }).click()
   await p.getByText('Connected again').waitFor()

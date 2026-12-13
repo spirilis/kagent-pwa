@@ -284,6 +284,26 @@ async function main(): Promise<void> {
   const renamed = await client(SessionService).updateSessionName({ sessionId: session.id, name: "Renamed chat" }, alice);
   check(renamed.session?.name === "Renamed chat", "UpdateSessionName");
 
+  console.log("update a chat to the agent's latest revision");
+  await fetch(`${FAKE_URL}/fake/agents/kagent/k8s-agent`, { method: "POST" }); // edited elsewhere: a new revision
+  const latest = ((await client(AgentService).getAgent({ ref: { namespace: "kagent", name: "k8s-agent" } }, alice)).agent!.resource!.value!.status as { latestSuccessfulRevision: string }).latestSuccessfulRevision;
+  const stale = (await client(SessionService).getSession({ sessionId: session.id }, alice)).session!;
+  check(stale.availableRevision === latest && stale.preparedRevision !== latest, `availableRevision names the agent's new revision (${stale.preparedRevision} → ${latest})`);
+  const running = client(A2AService).sendStreamingMessage({ tenant, message: { messageId: crypto.randomUUID(), role: Role.USER, contextId: session.id, parts: [{ content: { case: "text", value: "status again" } }] } }, alice)[Symbol.asyncIterator]();
+  await running.next();
+  const busyErr = await expectCode(client(SessionService).upgradeSession({ sessionId: session.id }, alice), Code.FailedPrecondition, "UpgradeSession during a turn");
+  check(busyErr.rawMessage === "session has a turn in progress", `  says why (${busyErr.rawMessage})`);
+  while (!(await running.next()).done) { /* let the turn finish */ }
+  const waiting = await stream(tenant, session.id, "approve once more");
+  const waitErr = await expectCode(client(SessionService).upgradeSession({ sessionId: session.id }, alice), Code.FailedPrecondition, "UpgradeSession while a question waits");
+  check(waitErr.rawMessage.includes("answer or cancel it first"), `  says why (${waitErr.rawMessage})`);
+  await client(A2AService).cancelTask({ tenant, id: waiting.task.id }, alice);
+  const upgraded = (await client(SessionService).upgradeSession({ sessionId: session.id }, alice)).session!;
+  check(upgraded.preparedRevision === latest && upgraded.availableRevision === "", "UpgradeSession moves preparedRevision and clears availableRevision");
+  const again2 = (await client(SessionService).upgradeSession({ sessionId: session.id }, alice)).session!;
+  check(again2.preparedRevision === latest && again2.availableRevision === "", "UpgradeSession on a chat already up to date returns it unchanged");
+  await expectCode(client(SessionService).upgradeSession({ sessionId: session.id }, bob), Code.NotFound, "UpgradeSession on another user's chat");
+
   console.log("scheduled runs");
   const schedules = await client(ScheduledRunService).listScheduledRuns({}, alice);
   check(schedules.scheduledRuns.length === 4, `ListScheduledRuns (${schedules.scheduledRuns.map((s) => s.config?.name).join(" | ")})`);
