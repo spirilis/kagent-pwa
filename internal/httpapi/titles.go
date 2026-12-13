@@ -54,13 +54,20 @@ func titleRoute(h func(*Server, http.ResponseWriter, *http.Request)) func(*Serve
 }
 
 func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, ip string) {
+	// The counter is of title requests (the POST), here as on the leader: the status poll every browser runs
+	// every couple of seconds is not one.
+	count := func(result string) {
+		if r.Method == http.MethodPost {
+			metrics.TitlerRequests.WithLabelValues(result).Inc()
+		}
+	}
 	if ip == "" || r.Header.Get(forwardedHeader) != "" || s.ForwardPort == "" {
-		metrics.TitlerRequests.WithLabelValues("no_leader").Inc()
+		count("no_leader")
 		w.Header().Set("Retry-After", "2")
 		problem(w, http.StatusServiceUnavailable, "no_leader", "no replica is titling chats right now")
 		return
 	}
-	metrics.TitlerRequests.WithLabelValues("forwarded").Inc()
+	count("forwarded")
 	target := &url.URL{Scheme: "http", Host: net.JoinHostPort(ip, s.ForwardPort)}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {

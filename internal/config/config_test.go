@@ -102,6 +102,43 @@ func TestTitlerAgentLoads(t *testing.T) {
 	}
 }
 
+// keepRetired: 1 unless set, and 0 is a setting (keep no retired titler chat), from the file or the environment.
+func TestTitlerKeepRetired(t *testing.T) {
+	for _, c := range []struct {
+		name, yaml, env string
+		want            int
+	}{
+		{"no titler block", "listen: \":8080\"\n", "", 1},
+		{"an empty titler block", "titler:\n", "", 1},
+		{"a titler block without it", "titler:\n  agent: t\n", "", 1},
+		{"0 in the file", "titler:\n  agent: t\n  keepRetired: 0\n", "", 0},
+		{"3 in the file", "titler:\n  keepRetired: 3\n", "", 3},
+		{"0 in the environment", "titler:\n  agent: t\n", "0", 0},
+		{"the environment over the file", "titler:\n  keepRetired: 3\n", "0", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(c.yaml), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.env != "" {
+				t.Setenv("KAGENT_PWA_TITLER_KEEP_RETIRED", c.env)
+			}
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Titler.KeepRetired != c.want {
+				t.Errorf("keepRetired = %d, want %d", cfg.Titler.KeepRetired, c.want)
+			}
+		})
+	}
+	t.Setenv("KAGENT_PWA_TITLER_KEEP_RETIRED", "-1")
+	if _, err := Load(""); err == nil {
+		t.Error("keepRetired -1 loaded")
+	}
+}
+
 func TestTitlerDefaultsAndEnv(t *testing.T) {
 	c, err := Load("")
 	if err != nil {

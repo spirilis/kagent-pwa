@@ -1,0 +1,95 @@
+package httpapi
+
+import (
+	"encoding/base64"
+	"testing"
+
+	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
+	"github.com/spirilis/kagent-pwa/internal/upstream"
+)
+
+// The controller gets the path, the checked content type and the body: no query string, and one content type
+// without parameters.
+func TestProxyForwardsNoQueryAndTheCheckedContentType(t *testing.T) {
+	h, fc := newServer(t, upstream.ModeTrustedProxy)
+	tok, _ := login(t, h, "alice", pw)
+	rec := do(h, "POST", "/api/kagent.api.v1.AgentService/ListAgents?user_id=mallory&x=1", tok,
+		map[string]string{"Content-Type": "application/grpc-web+proto; charset=utf-8"}, "")
+	if rec.Header().Get("Grpc-Status") != "0" || fc.last == nil {
+		t.Fatalf("a content type with a parameter was not forwarded: %d %s", rec.Code, rec.Body.String())
+	}
+	if q := fc.last.URL.RawQuery; q != "" {
+		t.Errorf("the query went upstream: %q", q)
+	}
+	if ct := fc.last.Header.Values("Content-Type"); len(ct) != 1 || ct[0] != "application/grpc-web+proto" {
+		t.Errorf("content type upstream = %q, want the bare checked one", ct)
+	}
+}
+
+func TestProxyTakesOnlyGRPCWebProtobuf(t *testing.T) {
+	h, fc := newServer(t, upstream.ModeTrustedProxy)
+	tok, _ := login(t, h, "alice", pw)
+	for ct, want := range map[string]int{
+		"application/grpc-web":                      200,
+		"application/grpc-web+proto":                200,
+		"application/grpc-web-text":                 200,
+		"application/grpc-web-text+proto":           200,
+		"application/grpc-web+proto;charset=utf-8":  200,
+		"Application/GRPC-Web+Proto":                200,
+		"application/grpc-web+json":                 415, // the body would not be the protobuf the proxy reads
+		"application/grpc-web-text+json":            415,
+		"application/grpc-web+proto-but-not-really": 415,
+		"application/grpc-webx":                     415,
+		"application/grpc":                          415,
+		"application/json":                          415,
+		"":                                          415,
+	} {
+		fc.mu.Lock()
+		fc.last = nil
+		fc.mu.Unlock()
+		rec := do(h, "POST", "/api/kagent.api.v1.AgentService/ListAgents", tok, map[string]string{"Content-Type": ct}, "")
+		if rec.Code != want || (fc.last != nil) != (want == 200) {
+			t.Errorf("%q: %d, forwarded %v; want %d", ct, rec.Code, fc.last != nil, want)
+		}
+	}
+}
+
+// all_creators is read from the body, so the body must be exactly the one message the controller will read:
+// a second frame, a trailers or compressed frame, or stray bytes are refused unread.
+func TestProxyReadsAllOfAListSessionsBody(t *testing.T) {
+	h, fc := newServer(t, upstream.ModeTrustedProxy)
+	tok, _ := login(t, h, "alice", pw)
+	mine := grpcWebFrame(&apiv1.ListSessionsRequest{Agent: &apiv1.ResourceReference{Namespace: "kagent", Name: "k8s"}})
+	all := grpcWebFrame(&apiv1.ListSessionsRequest{AllCreators: true})
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	const bin, text = "application/grpc-web+proto", "application/grpc-web-text+proto"
+	for _, c := range []struct {
+		name, ct, body string
+		denied         bool
+	}{
+		{"one frame", bin, mine, false},
+		{"no body", bin, "", false},
+		{"a second frame asking for everyone", bin, mine + all, true},
+		{"bytes after the frame", bin, mine + "\x00", true},
+		{"a frame shorter than it says", bin, mine[:len(mine)-1], true},
+		{"a trailers frame", bin, "\x80" + mine[1:], true},
+		{"a compressed frame", bin, "\x01" + mine[1:], true},
+		{"less than a frame header", bin, "\x00\x00", true},
+		{"text, one frame", text, b64(mine), false},
+		{"text, a second frame asking for everyone", text, b64(mine + all), true},
+		{"text that is not base64", text, "!!!", true},
+		{"base64 sent as binary", bin, b64(all), true},
+	} {
+		fc.mu.Lock()
+		fc.last = nil
+		fc.mu.Unlock()
+		rec := do(h, "POST", "/api/kagent.api.v1.SessionService/ListSessions", tok, map[string]string{"Content-Type": c.ct}, c.body)
+		status, forwarded := rec.Header().Get("Grpc-Status"), fc.last != nil
+		if c.denied && (status != "7" || forwarded) {
+			t.Errorf("%s: grpc-status %q, forwarded %v; want refused", c.name, status, forwarded)
+		}
+		if !c.denied && (status != "0" || !forwarded || string(fc.body) != c.body) {
+			t.Errorf("%s: grpc-status %q, forwarded %v, body intact %v; want passed on", c.name, status, forwarded, string(fc.body) == c.body)
+		}
+	}
+}

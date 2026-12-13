@@ -42,6 +42,11 @@ func main() {
 	}
 	cfgPath := flag.String("config", os.Getenv("KAGENT_PWA_CONFIG"), "YAML config file")
 	flag.Parse()
+	if flag.NArg() > 0 {
+		// Flags stop at the first plain argument, so `kagent-pwa serve --config x` would start with no config.
+		fmt.Fprintf(os.Stderr, "kagent-pwa: unexpected argument %q\nusage: kagent-pwa [--config config.yaml] | kagent-pwa hash-password\n", flag.Arg(0))
+		os.Exit(2)
+	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	if err := serve(*cfgPath, log); err != nil {
 		log.Error("kagent-pwa", "err", err)
@@ -203,7 +208,9 @@ func startTitler(ctx context.Context, cfg *config.Config, cc *controller.Client,
 	srv.TitlerPollMs, srv.TitlerMaxOutstanding = t.PollIntervalMs, t.MaxQueuedPerUser
 
 	svcDone := make(chan struct{})
-	go func() { defer close(svcDone); svc.Run(ctx) }()
+	// Close with Run: the lease is released when ctx ends, so a turn left running here would overlap the next
+	// leader's until this process exits.
+	go func() { defer close(svcDone); defer svc.Close(); svc.Run(ctx) }()
 	done := []<-chan struct{}{svcDone}
 	switch {
 	case kc == nil:

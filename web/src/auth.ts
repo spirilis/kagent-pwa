@@ -3,6 +3,7 @@
 // ui.oauthClientId, redirect <issuer>/ui/callback).
 // OAuth access tokens live 1 h; refresh tokens rotate on every use with no grace period, so refreshes are
 // serialized across tabs with the Web Locks API and the stored credentials are re-read inside the lock.
+import { randomId } from './kagent/randomId'
 
 const KEY = 'kagent-pwa.auth'
 // In localStorage, not sessionStorage: an app installed on the home screen may come back from GitHub in a
@@ -10,9 +11,17 @@ const KEY = 'kagent-pwa.auth'
 const PENDING = 'kagent-pwa.oauth-pending'
 const REFRESH_EARLY_MS = 60_000
 
+// `session` names one sign-in. It is set when the sign-in completes and kept through every refresh, so a
+// refreshed token and the one it replaced are told apart from a different sign-in. Credentials stored by an
+// earlier version have none, and none is added to them: two tabs would each make up their own.
 export type Credentials =
-  | { kind: 'local'; token: string; expiresAt: number }
-  | { kind: 'oauth'; clientId: string; access: string; refresh: string; expiresAt: number }
+  | { kind: 'local'; token: string; expiresAt: number; session?: string }
+  | { kind: 'oauth'; clientId: string; access: string; refresh: string; expiresAt: number; session?: string }
+
+/** Which sign-in the credentials are: null for none. Without a `session` (stored by an earlier version), a
+ * local token stands for itself (it never changes) and every OAuth sign-in counts as the same one. */
+const sessionKey = (c: Credentials | null): string | null =>
+  c ? c.session ?? (c.kind === 'local' ? c.token : 'oauth') : null
 
 function attempt<T>(fn: () => T): T | undefined {
   try {
@@ -45,6 +54,11 @@ export function setSignedOutHandler(fn: () => void) {
 function signedOut() {
   clearCredentials()
   onSignedOut?.()
+}
+
+/** Ends the sign-in `key` names, unless a different one (or none) is stored by now. */
+function endSession(key: string | null) {
+  if (sessionKey(loadCredentials()) === key) signedOut()
 }
 
 interface TokenResponse {
@@ -90,13 +104,15 @@ const withLock = <T,>(fn: () => Promise<T>): Promise<T> =>
     ? (navigator.locks.request('kagent-pwa-refresh', fn) as Promise<T>)
     : fn()
 
-// Refreshes the OAuth access token. `staleAccess` is the token the caller saw fail or expire: if another
-// tab already replaced it, that tab's result is used instead of spending the (rotated) refresh token again.
-// null: the server refused the refresh token (signed out). Throws Unavailable when there was no verdict.
-async function refresh(staleAccess: string): Promise<string | null> {
+// Refreshes the OAuth access token of the sign-in `key`. `staleAccess` is the token the caller saw fail or
+// expire: if another tab already replaced it, that tab's result is used instead of spending the (rotated)
+// refresh token again.
+// null: there is no token for that sign-in (the server refused the refresh token, or a different sign-in or
+// none is stored now). Throws Unavailable when there was no verdict.
+async function refresh(staleAccess: string, key: string | null): Promise<string | null> {
   return withLock(async () => {
     const c = loadCredentials()
-    if (!c || c.kind !== 'oauth') return null
+    if (!c || c.kind !== 'oauth' || sessionKey(c) !== key) return null
     if (c.access !== staleAccess && c.expiresAt - REFRESH_EARLY_MS > Date.now()) return c.access
     try {
       const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refresh, client_id: c.clientId })
@@ -106,7 +122,11 @@ async function refresh(staleAccess: string): Promise<string | null> {
         access: t.access_token,
         refresh: t.refresh_token || c.refresh,
         expiresAt: Date.now() + t.expires_in * 1000,
+        session: c.session,
       }
+      // Signed out, or in again, while the token endpoint answered: these tokens belong to a sign-in that is
+      // over, and must not replace the new one.
+      if (sessionKey(loadCredentials()) !== key) return null
       saveCredentials(next)
       return next.access
     } catch (e) {
@@ -116,31 +136,40 @@ async function refresh(staleAccess: string): Promise<string | null> {
   })
 }
 
-// The bearer token to send, refreshed when it is about to expire (or always, with force).
-export async function currentToken(allowCached = true): Promise<string | null> {
+// The bearer token to send and the sign-in it belongs to, both from one read of the stored credentials. The
+// token is refreshed first when it is about to expire (or always, without allowCached).
+async function current(allowCached = true): Promise<{ token: string | null; key: string | null }> {
   const c = loadCredentials()
-  if (!c) return null
+  const key = sessionKey(c)
+  if (!c) return { token: null, key }
   if (c.kind === 'local') {
-    if (c.expiresAt > Date.now()) return c.token
+    if (c.expiresAt > Date.now()) return { token: c.token, key }
     signedOut()
-    return null
+    return { token: null, key }
   }
-  if (allowCached && c.expiresAt - REFRESH_EARLY_MS > Date.now()) return c.access
+  if (allowCached && c.expiresAt - REFRESH_EARLY_MS > Date.now()) return { token: c.access, key }
   try {
-    const t = await refresh(c.access)
-    if (!t) signedOut()
-    return t
+    const t = await refresh(c.access, key)
+    if (!t) endSession(key)
+    // Without a token the request still goes out under this sign-in's key: its 401 is then nobody else's.
+    return { token: t, key }
   } catch {
     // No verdict (Unavailable): send the old token and let the server answer; the sign-in stays.
-    return c.access
+    return { token: c.access, key }
   }
+}
+
+// The bearer token to send, refreshed when it is about to expire (or always, without allowCached).
+export async function currentToken(allowCached = true): Promise<string | null> {
+  return (await current(allowCached)).token
 }
 
 // fetch with the bearer token; one 401 triggers a refresh and a retry, a second ends the session. A refresh
 // that gets no verdict (the server's sign-in store is down, or the network) answers 503 and keeps the sign-in.
-// A 401 speaks for the credential the request went out with: if a different one is stored by the time it
-// arrives (signed out and in again meanwhile), it neither ends that new session nor is the request sent again
-// under it.
+// A 401 speaks for the sign-in the request went out under. If a different one, or none, is stored by the time
+// it arrives (signed out, or out and in again, here or in another tab), the 401 is returned as it is: it does
+// not end the new sign-in, and the request is not sent again under it. The same holds while the refresh and
+// the retry are out.
 export async function authorizedFetch(input: string, init: RequestInit = {}): Promise<Response> {
   // Bodies are bytes or strings here (JSON, gRPC-Web frames), so the retry can send the same body again.
   const send = (token: string | null) => {
@@ -148,22 +177,23 @@ export async function authorizedFetch(input: string, init: RequestInit = {}): Pr
     if (token) headers.set('Authorization', `Bearer ${token}`)
     return fetch(input, { ...init, headers })
   }
-  const sent = await currentToken()
+  const { token: sent, key } = await current()
   let res = await send(sent)
   if (res.status === 401) {
     const c = loadCredentials()
+    if (sessionKey(c) !== key) return res
     if (c?.kind === 'oauth' && sent) {
       let t: string | null
       try {
         // The token that failed, not the one stored now: another tab may have refreshed since, and then its
         // token is used rather than the rotated refresh token being spent a second time.
-        t = await refresh(sent)
+        t = await refresh(sent, key)
       } catch {
         return unavailable()
       }
       if (t) res = await send(t)
-      if (res.status === 401) signedOut()
-    } else if ((c ? (c.kind === 'oauth' ? c.access : c.token) : null) === sent) {
+      if (res.status === 401) endSession(key)
+    } else {
       signedOut()
     }
   }
@@ -227,6 +257,7 @@ export async function finishOAuth(search: string): Promise<string> {
     access: t.access_token,
     refresh: t.refresh_token,
     expiresAt: Date.now() + t.expires_in * 1000,
+    session: randomId(),
   })
   return pending.returnTo || '/'
 }
@@ -240,5 +271,5 @@ export async function localLogin(username: string, password: string): Promise<vo
   })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body.detail || `sign-in failed (${res.status})`)
-  saveCredentials({ kind: 'local', token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 })
+  saveCredentials({ kind: 'local', token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000, session: randomId() })
 }

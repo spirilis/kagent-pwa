@@ -65,6 +65,7 @@ async function poll() {
     if (res.status === 401) return resetTitler() // the session is over: nothing here is anyone's to ask about
     if (res.ok) {
       const states = (await res.json()) as Record<string, TitleState>
+      if (at !== epoch) return
       for (const id of ids) {
         const st = states[id]
         if (!st || st.state === 'queued' || st.state === 'running') continue
@@ -122,6 +123,7 @@ async function ask(id: string, attempt: number): Promise<boolean> {
         return true
       case 200: { // already titled for its latest turn
         const body = (await res.json()) as { name?: string }
+        if (at !== epoch) return true
         if (body.name) named(id, body.name)
         return true
       }
@@ -145,7 +147,7 @@ async function ask(id: string, attempt: number): Promise<boolean> {
         return false
     }
   } catch {
-    return false
+    return at !== epoch // after a reset the answer is for nobody: nothing to ask again
   }
 }
 

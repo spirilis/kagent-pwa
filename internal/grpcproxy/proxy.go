@@ -4,7 +4,9 @@
 // no second API to keep in step. The proxy owns the envelope instead:
 //   - only methods in Methods are forwarded;
 //   - only known gRPC-Web request headers are forwarded, so a client cannot send its own identity
-//     (authorization, x-user-id, x-agent-name, x-share-token, cookies);
+//     (authorization, x-user-id, x-agent-name, x-share-token, cookies), and no query string;
+//   - only the gRPC-Web protobuf content types are taken, so the body the proxy reads is in the one encoding
+//     the controller will decode it in;
 //   - the signed-in user is asserted by upstream.Asserter (the browser's own token never leaves this server);
 //   - an Authorizer may refuse a call (none today; see identity's package doc for the RBAC plan);
 //   - bodies are capped, streams are flushed as they arrive, and every call is logged with its user.
@@ -18,9 +20,11 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,12 +78,13 @@ func New(target string, assert *upstream.Asserter, authz Authorizer, log *slog.L
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(u) // keeps /api/<svc>/<method>; the controller strips /api itself
+			pr.Out.URL.RawQuery = "" // a gRPC-Web call has none, and the controller must never be handed one to read
 			pr.Out.Host = u.Host
 			in := pr.In.Header
 			pr.Out.Header = http.Header{}
 			for _, k := range forwardHeaders {
 				if v := in.Values(k); len(v) > 0 {
-					pr.Out.Header[http.CanonicalHeaderKey(k)] = v
+					pr.Out.Header[http.CanonicalHeaderKey(k)] = slices.Clone(v)
 				}
 			}
 			user, _ := identity.FromContext(pr.In.Context())
@@ -101,21 +106,42 @@ func New(target string, assert *upstream.Asserter, authz Authorizer, log *slog.L
 
 const listSessions = "/kagent.api.v1.SessionService/ListSessions"
 
-// allCreators reports whether a gRPC-Web ListSessions request asks for every user's chats. A body that does not
-// parse counts as asking: it is refused rather than passed on unread.
-func allCreators(contentType string, body []byte) bool {
-	if strings.HasPrefix(contentType, "application/grpc-web-text") {
+// mediaType is the request's content type without its parameters ("; charset=utf-8"), if it is one of the
+// gRPC-Web protobuf types: binary or base64 text, with or without the "+proto" the app's client sends. Any
+// other encoding ("+json", a codec of the controller's own) is refused: allCreators reads the body as
+// protobuf, and the controller must decode it the same way.
+func mediaType(header string) (string, bool) {
+	mt, _, err := mime.ParseMediaType(header)
+	if err != nil {
+		return "", false
+	}
+	switch mt {
+	case "application/grpc-web", "application/grpc-web+proto", "application/grpc-web-text", "application/grpc-web-text+proto":
+		return mt, true
+	}
+	return "", false
+}
+
+// allCreators reports whether a gRPC-Web ListSessions request asks for every user's chats. mediaType is what
+// mediaType returned for it. The body must be exactly one uncompressed message frame; anything else, and a
+// body that does not parse, counts as asking: it is refused rather than passed on unread. (No body at all is
+// passed on: there is nothing in it to ask with.)
+func allCreators(mediaType string, body []byte) bool {
+	if strings.HasPrefix(mediaType, "application/grpc-web-text") {
 		dec, err := base64.StdEncoding.DecodeString(string(body))
 		if err != nil {
 			return true
 		}
 		body = dec
 	}
-	if len(body) < 5 || body[0]&0x01 != 0 { // flag byte: compressed frames are not sent by the app
-		return len(body) != 0
+	if len(body) == 0 {
+		return false
+	}
+	if len(body) < 5 || body[0] != 0 { // flag byte: 0x01 compressed, 0x80 trailers; the app sends neither
+		return true
 	}
 	n := binary.BigEndian.Uint32(body[1:5])
-	if uint64(n) > uint64(len(body)-5) {
+	if uint64(n) != uint64(len(body)-5) { // a second frame would be one the check below never saw
 		return true
 	}
 	var req apiv1.ListSessionsRequest
@@ -154,10 +180,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		grpcError(w, codeUnimplemented, "this method is not available through kagent-pwa")
 		return
 	}
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/grpc-web") {
+	mt, ok := mediaType(r.Header.Get("Content-Type"))
+	if !ok {
 		http.Error(w, "gRPC-Web only", http.StatusUnsupportedMediaType)
 		return
 	}
+	r.Header.Set("Content-Type", mt) // what was checked is what is forwarded: one value, no parameters
 	user, ok := identity.FromContext(r.Context())
 	if !ok { // mounted without the authenticator: refuse rather than call as nobody
 		grpcError(w, codeUnauthenticated, "not signed in")
@@ -178,7 +206,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			grpcError(w, codeInvalidArgument, "request too large")
 			return
 		}
-		if allCreators(r.Header.Get("Content-Type"), body) {
+		if allCreators(mt, body) {
 			metrics.GRPCCalls.WithLabelValues(full, "denied").Inc()
 			p.log.Info("grpc denied", "user", user.Name, "method", full, "reason", "all_creators")
 			grpcError(w, codePermissionDenied, "listing every user's chats is not allowed")

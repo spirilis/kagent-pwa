@@ -51,7 +51,7 @@ type Titler struct {
 	MaxQueuedPerUser int           `yaml:"maxQueuedPerUser"` // a user's queued or running requests (default 5)
 	PollIntervalMs   int           `yaml:"pollIntervalMs"`   // the browser's status poll, 500-60000 (default 2000)
 	RotateAfter      int           `yaml:"rotateAfter"`      // turns in one titler chat before a new one (default 10)
-	KeepRetired      int           `yaml:"keepRetired"`      // full titler chats kept per user (default 1)
+	KeepRetired      int           `yaml:"keepRetired"`      // full titler chats kept per user (default 1; 0 keeps none)
 	GCInterval       time.Duration `yaml:"gcInterval"`       // titler chat cleanup (default 10m)
 	LeaseName        string        `yaml:"leaseName"`        // the Lease electing the titling replica (default kagent-pwa-titler)
 }
@@ -106,7 +106,9 @@ type UI struct {
 
 // Load reads path (optional) and applies environment overrides and defaults.
 func Load(path string) (*Config, error) {
-	c := &Config{Listen: ":8080", MetricsListen: ":9090"}
+	// KeepRetired's default is set here, not in defaults(): 0 is a value an operator may choose (keep no
+	// retired titler chat), so it cannot also mean "unset".
+	c := &Config{Listen: ":8080", MetricsListen: ":9090", Titler: Titler{KeepRetired: 1}}
 	if path != "" {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -214,7 +216,6 @@ func (t *Titler) defaults() error {
 	def(&t.MaxQueuedPerUser, 5)
 	def(&t.PollIntervalMs, 2000)
 	def(&t.RotateAfter, 10)
-	def(&t.KeepRetired, 1)
 	if t.GCInterval == 0 {
 		t.GCInterval = 10 * time.Minute
 	}

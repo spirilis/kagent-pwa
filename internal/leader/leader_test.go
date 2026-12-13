@@ -3,6 +3,7 @@ package leader
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ type fakeAPI struct {
 	mu    sync.Mutex
 	lease *kube.Lease
 	rv    int
+	down  bool // reads fail, as when the API server cannot be reached
 }
 
 func copyLease(l *kube.Lease) *kube.Lease {
@@ -28,6 +30,9 @@ func copyLease(l *kube.Lease) *kube.Lease {
 func (f *fakeAPI) GetLease(context.Context, string, string) (*kube.Lease, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		return nil, errors.New("the API server did not answer")
+	}
 	if f.lease == nil {
 		return nil, &kube.APIError{Code: 404}
 	}
@@ -121,6 +126,36 @@ func TestElection(t *testing.T) {
 	a.step(ctx)
 	if self, _ := a.Leader(); !self {
 		t.Error("a did not take a released lease at once")
+	}
+}
+
+// Reads of the lease fail for longer than our own lease lives: the lead is given up, and OnChange has been
+// told by the time the round returns. The next round takes the lease back, and its "leader" comes after the
+// "not leader", so whoever listens ends up agreeing with the lease.
+func TestFailedReadsGiveUpTheLeadInOrder(t *testing.T) {
+	api := &fakeAPI{}
+	c := &clock{time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)}
+	var changes []bool
+	e := elector(api, "pod-a", "10.42.0.5", c, &changes)
+	ctx := context.Background()
+	e.step(ctx) // creates the lease
+
+	api.down = true
+	c.t = c.t.Add(5 * time.Second)
+	e.step(ctx) // renewed 5 s ago: the lease is surely still ours
+	if self, _ := e.Leader(); !self || len(changes) != 1 {
+		t.Fatalf("one failed read: leader=%v changes=%v, want the lead kept", self, changes)
+	}
+	c.t = c.t.Add(6 * time.Second)
+	e.step(ctx) // 11 s: another replica may take it within one more round
+	if self, _ := e.Leader(); self || len(changes) != 2 || changes[1] {
+		t.Fatalf("reads failing for 11 s: leader=%v changes=%v, want the loss reported before the round returns", self, changes)
+	}
+
+	api.down = false
+	e.step(ctx)
+	if self, _ := e.Leader(); !self || len(changes) != 3 || !changes[2] {
+		t.Errorf("the API is back: leader=%v changes=%v, want leader again, reported last", self, changes)
 	}
 }
 

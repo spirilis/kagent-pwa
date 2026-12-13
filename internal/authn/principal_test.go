@@ -62,6 +62,15 @@ func TestPrincipalsAssertTheIdPIdentity(t *testing.T) {
 	}
 }
 
+// A principal from a provider this server has no issuer for (one removed from the config, say) gets no
+// identity: nothing is asserted upstream with an empty issuer.
+func TestPrincipalOfAnUnknownProviderIsRefused(t *testing.T) {
+	a := &Authenticator{issuers: map[string]string{"github": "https://github.com"}}
+	if u, err := a.userFrom(&auth.Principal{ID: "gone:1", Provider: "gone", Subject: "1", Username: "x"}); err == nil {
+		t.Errorf("a user came back for an unknown provider: %+v", u)
+	}
+}
+
 func TestPrincipalThatLooksLikeAServiceAccountIsRefused(t *testing.T) {
 	a := &Authenticator{issuers: map[string]string{"corp": "https://sso.example.com"}}
 	p := auth.Principal{ID: "corp:system:serviceaccount:kagent:x", Provider: "corp", Subject: "system:serviceaccount:kagent:x"}

@@ -724,6 +724,24 @@ try {
   await p.getByRole('heading', { name: 'Smoke sweep' }).waitFor()
   check(await p.getByLabel(/^When/).inputValue() === '0 9 * * 1-5', 'a new schedule is created from a preset and opens')
 
+  // The When field holds typed text and has the focus; a tap on a preset saves the preset, once. Had the tap
+  // taken the focus first, the typed text would be saved as well, with the etag the preset's save needs.
+  {
+    const when = p.getByLabel(/^When/)
+    await when.tap()
+    await when.fill('15 7 * * *')
+    const saves = []
+    const onSave = (r) => { if (r.url().includes('ScheduledRunService/UpdateScheduledRun')) saves.push(r.url()) }
+    p.on('request', onSave)
+    await p.getByRole('button', { name: 'Every morning' }).tap()
+    await toast(p, 'Schedule saved')
+    await p.waitForTimeout(500) // a second save, if the blur made one, has gone out by now
+    p.off('request', onSave)
+    const value = await when.inputValue()
+    check(saves.length === 1 && value === '0 8 * * *', `a tap on a preset while the When field is focused saves once (${saves.length} saves, field "${value}")`)
+    check(await when.evaluate((el) => el === document.activeElement), 'and the field keeps the focus')
+  }
+
   // Tools: mint an MCP server with a secret header, bind it to a template, pick tools, require approval.
   await tab(p, 'Tools')
   await p.getByText('grafana-mcp').first().waitFor()

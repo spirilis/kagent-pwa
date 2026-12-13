@@ -75,15 +75,22 @@ type localUsers struct {
 	dummy []byte // compared against for unknown names, so they take as long as known ones
 	now   func() time.Time
 
-	mu       sync.Mutex
-	failures map[string][]time.Time
+	mu        sync.Mutex
+	failures  map[string][]time.Time // per name, oldest first
+	fullUntil time.Time              // the table was full at the last look and stays so until then
 }
 
 // Throttle: this many failed passwords for one username within the window locks that name for the rest
 // of the window. bcrypt already makes each guess slow; this stops a patient online attack.
+//
+// The table holds at most maxNames names, so spraying made-up names cannot grow it without bound. While it is
+// full, every sign-in is refused, whatever the name and before any password is checked: the table is never
+// emptied to make room (that would lift every lock at once), and no name is treated differently from another
+// (that would tell real names from made-up ones). Sessions already issued are not affected.
 const (
 	maxFailures   = 10
 	failureWindow = 15 * time.Minute
+	maxNames      = 10000
 )
 
 func newLocalUsers(users map[string][]byte, key []byte, ttl time.Duration) (*localUsers, error) {
@@ -104,7 +111,7 @@ func newLocalUsers(users map[string][]byte, key []byte, ttl time.Duration) (*loc
 
 var (
 	errBadLogin  = errors.New("wrong username or password")
-	errThrottled = errors.New("too many failed sign-ins for this user; try again later")
+	errThrottled = errors.New("too many failed sign-ins; try again later")
 )
 
 type localClaims struct {
@@ -141,7 +148,11 @@ func (l *localUsers) login(name, pw string) (string, time.Time, error) {
 func (l *localUsers) throttled(name string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	cut := l.now().Add(-failureWindow)
+	now := l.now()
+	if l.full(now) {
+		return true
+	}
+	cut := now.Add(-failureWindow)
 	kept := l.failures[name][:0]
 	for _, t := range l.failures[name] {
 		if t.After(cut) {
@@ -156,11 +167,39 @@ func (l *localUsers) throttled(name string) bool {
 	return len(kept) >= maxFailures
 }
 
+// full reports whether the table has no room for another name, after dropping the names whose last failure
+// has left the window. While it stays full the answer is remembered until the first name can leave, so a
+// spray costs no scan per request. Call with l.mu held.
+func (l *localUsers) full(now time.Time) bool {
+	if len(l.failures) < maxNames {
+		return false
+	}
+	if now.Before(l.fullUntil) {
+		return true
+	}
+	cut := now.Add(-failureWindow)
+	var first time.Time // the earliest last-failure among the names that stay
+	for name, at := range l.failures {
+		last := at[len(at)-1]
+		if !last.After(cut) {
+			delete(l.failures, name)
+		} else if first.IsZero() || last.Before(first) {
+			first = last
+		}
+	}
+	if len(l.failures) < maxNames {
+		return false
+	}
+	l.fullUntil = first.Add(failureWindow)
+	return true
+}
+
 func (l *localUsers) fail(name string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.failures) > 10000 { // bound memory against name-spraying
-		clear(l.failures)
+	// Sign-ins that were under way when the table filled end here: their names are not added past the cap.
+	if _, listed := l.failures[name]; !listed && len(l.failures) >= maxNames {
+		return
 	}
 	l.failures[name] = append(l.failures[name], l.now())
 }

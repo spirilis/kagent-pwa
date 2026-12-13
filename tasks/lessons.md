@@ -74,3 +74,19 @@ saw the multi-part shape.
 - A test of "X stops after Y" must first show X running just before Y, on the same page load. The first draft
   of the sign-out smoke reached the Me page with `goto`, which reloads and drops the poller by itself: it
   would have passed without the fix. (0.1.28)
+
+- A comment that states a rule ("a 401 speaks only for the credential the request went out with") is a claim
+  about every case it covers, and each needs its test. In 0.1.28 the rule held for local sessions, which the
+  checks covered, and not for OAuth, where a refreshed token and a different sign-in both look like "the
+  stored token changed". The second audit round found it. Before writing such a sentence, list the cases
+  (each credential kind, each pair of them, each await in between) and write one check for each. (0.1.29, A1)
+
+- A claim that a browser "may" behave some way is checked in the engines before any handler changes. The
+  audit said `onMouseDown` would not stop a tap from blurring a field and asked for `onPointerDown`. A
+  five-minute page in Chromium and WebKit, touch and mouse, showed the opposite: `mousedown` prevention keeps
+  the focus in all four, and `pointerdown` prevention loses it on WebKit touch. The Playwright image has both
+  engines; a `setContent` page is enough. (2026-12-13)
+
+- When one side releases something on shutdown (the Lease), everything that depended on holding it stops at
+  the same moment (running turns), or the next holder overlaps it. "The process exits in 10 s anyway" was the
+  wrong reason to leave the turns running. (0.1.29, C4.1)

@@ -110,13 +110,16 @@ func (e *Elector) step(ctx context.Context) {
 	e.set(true, "")
 }
 
-// keepUntilExpired keeps a lead through a failed read only while our own lease is surely still live.
+// keepUntilExpired keeps a lead through a failed read only while our own lease is surely still live. The lead
+// is given up through set, in this goroutine like every other change: OnChange calls then arrive in the order
+// the changes happened. (From a goroutine of its own, this "false" could land after the next round's "true"
+// and leave the titler off while the lease says this pod leads.)
 func (e *Elector) keepUntilExpired(now time.Time) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.leader && now.Sub(e.lastRenew) > e.Duration-e.Renew {
-		e.leader = false
-		go e.changed(false)
+	lost := e.leader && now.Sub(e.lastRenew) > e.Duration-e.Renew
+	e.mu.Unlock()
+	if lost {
+		e.set(false, "")
 	}
 }
 

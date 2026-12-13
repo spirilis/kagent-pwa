@@ -1,6 +1,7 @@
 package authn
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +51,58 @@ func TestLocalThrottle(t *testing.T) {
 	}
 	if _, _, err := l.login("eric", "correct horse battery staple"); err != errThrottled {
 		t.Fatalf("err = %v, want throttled", err)
+	}
+}
+
+// The table of failed names is full of names still inside the window: every sign-in is refused, a real user
+// with the right password included, before any password is checked. Nothing is dropped to make room and
+// nothing is added. When the first names age out, sign-in works again.
+func TestLocalThrottleFullTable(t *testing.T) {
+	const right = "correct horse battery staple"
+	hash, _ := HashPassword(right)
+	l, _ := newLocalUsers(map[string][]byte{"eric": []byte(hash)}, nil, time.Hour)
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	l.now = func() time.Time { return now }
+	start := time.Now()
+	if _, _, err := l.login("eric", right); err != nil {
+		t.Fatalf("before the spray: %v", err)
+	}
+	oneCheck := time.Since(start) // what one password check costs here
+
+	// A spray of made-up names, their last failures spread over the past ten minutes.
+	for i := range maxNames {
+		l.failures[fmt.Sprintf("spray-%d", i)] = []time.Time{now.Add(-time.Duration(i%600) * time.Second)}
+	}
+	start = time.Now()
+	for _, name := range []string{"eric", "nobody", "spray-7", "eric"} {
+		if _, _, err := l.login(name, right); err != errThrottled {
+			t.Errorf("%s with the table full: %v, want throttled", name, err)
+		}
+	}
+	if took := time.Since(start); took > oneCheck/2 {
+		t.Errorf("four refusals took %s, one password check %s: a password was checked", took, oneCheck)
+	}
+	l.fail("a-name-not-listed") // a sign-in that was under way when the table filled
+	l.fail("spray-7")
+	if len(l.failures) != maxNames || len(l.failures["spray-7"]) != 2 {
+		t.Errorf("the table has %d names (cap %d), spray-7 %d failures", len(l.failures), maxNames, len(l.failures["spray-7"]))
+	}
+
+	// The oldest names failed 599 s ago and leave at 900 s. Just before that it is still full; just after, the
+	// names that aged out are gone and there is room.
+	now = now.Add(300 * time.Second)
+	if _, _, err := l.login("eric", right); err != errThrottled {
+		t.Errorf("at 300 s: %v, want still throttled", err)
+	}
+	now = now.Add(2 * time.Second)
+	if _, _, err := l.login("eric", right); err != nil {
+		t.Errorf("after the first names aged out: %v", err)
+	}
+	if n := len(l.failures); n >= maxNames || n < maxNames-100 {
+		t.Errorf("%d names left: only those past the window should have gone", n)
+	}
+	if _, _, err := l.login("nobody", "wrong"); err != errBadLogin || len(l.failures["nobody"]) != 1 {
+		t.Errorf("a failure with room again: %v, recorded %d", err, len(l.failures["nobody"]))
 	}
 }
 

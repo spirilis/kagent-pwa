@@ -13,12 +13,14 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/spirilis/kagent-pwa/internal/authn"
 	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
 	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
 	"github.com/spirilis/kagent-pwa/internal/identity"
+	"github.com/spirilis/kagent-pwa/internal/metrics"
 	"github.com/spirilis/kagent-pwa/internal/titler"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
 )
@@ -166,6 +168,35 @@ func TestFollowerForwardsToTheLeader(t *testing.T) {
 	info.ip = ""
 	if rec := do(h, "POST", "/api/v1/chats/queued/title", tok, nil, ""); rec.Code != 503 || rec.Header().Get("Retry-After") == "" {
 		t.Errorf("no leader: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// requests_total counts title requests. A follower counts the ones it forwards, not the status polls it
+// forwards for every open browser every couple of seconds.
+func TestFollowerCountsTitleRequestsNotPolls(t *testing.T) {
+	h, _, _, tok, info := replicas(t)
+	forwarded := func() float64 { return testutil.ToFloat64(metrics.TitlerRequests.WithLabelValues("forwarded")) }
+	noLeader := func() float64 { return testutil.ToFloat64(metrics.TitlerRequests.WithLabelValues("no_leader")) }
+	f0 := forwarded()
+	if rec := do(h, "GET", "/api/v1/titles?chat=queued", tok, nil, ""); rec.Code != 200 {
+		t.Fatalf("forwarded poll: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := forwarded() - f0; got != 0 {
+		t.Errorf("a forwarded status poll added %v to forwarded", got)
+	}
+	do(h, "POST", "/api/v1/chats/queued/title", tok, nil, "")
+	if got := forwarded() - f0; got != 1 {
+		t.Errorf("a forwarded title request added %v to forwarded, want 1", got)
+	}
+	info.ip = ""
+	n0 := noLeader()
+	do(h, "GET", "/api/v1/titles?chat=queued", tok, nil, "")
+	if got := noLeader() - n0; got != 0 {
+		t.Errorf("a status poll with no leader added %v to no_leader", got)
+	}
+	do(h, "POST", "/api/v1/chats/queued/title", tok, nil, "")
+	if got := noLeader() - n0; got != 1 {
+		t.Errorf("a title request with no leader added %v to no_leader, want 1", got)
 	}
 }
 

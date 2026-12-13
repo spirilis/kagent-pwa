@@ -16,6 +16,22 @@ import (
 // ServiceAccount.
 var secretsMethod = grpcproxy.Method{Verb: "update", Resource: "secrets"}
 
+// secretsReadMethod names the read (which keys hold a value, never the values) to the same hook.
+var secretsReadMethod = grpcproxy.Method{Verb: "get", Resource: "secrets"}
+
+// authorized asks the Authorizer, if there is one, and answers 403 when it refuses.
+func (s *Server) authorized(w http.ResponseWriter, r *http.Request, m grpcproxy.Method) bool {
+	if s.Authz == nil {
+		return true
+	}
+	u, _ := identity.FromContext(r.Context())
+	if err := s.Authz.Authorize(r.Context(), u, "egress-secrets", m); err != nil {
+		problem(w, http.StatusForbidden, "forbidden", err.Error())
+		return false
+	}
+	return true
+}
+
 // foreignNamespace answers a request about a policy in a namespace other than the one this server keeps
 // typed-in values in, and reports whether it did. The path names only the policy, so without this a page
 // showing other-ns/foo would read and write the Secret of <app namespace>/foo. An empty namespace is the app's
@@ -33,6 +49,9 @@ func (s *Server) foreignNamespace(w http.ResponseWriter, namespace string) bool 
 func (s *Server) getEgressSecret(w http.ResponseWriter, r *http.Request) {
 	if s.Secrets == nil {
 		problem(w, http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to")
+		return
+	}
+	if !s.authorized(w, r, secretsReadMethod) {
 		return
 	}
 	if s.foreignNamespace(w, r.URL.Query().Get("namespace")) {
@@ -58,13 +77,10 @@ func (s *Server) putEgressSecret(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to")
 		return
 	}
-	u, _ := identity.FromContext(r.Context())
-	if s.Authz != nil {
-		if err := s.Authz.Authorize(r.Context(), u, "egress-secrets", secretsMethod); err != nil {
-			problem(w, http.StatusForbidden, "forbidden", err.Error())
-			return
-		}
+	if !s.authorized(w, r, secretsMethod) {
+		return
 	}
+	u, _ := identity.FromContext(r.Context())
 	var in putEgressSecret
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
 	dec.DisallowUnknownFields()

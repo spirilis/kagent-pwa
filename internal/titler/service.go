@@ -404,6 +404,15 @@ func (s *Service) work(owner string) {
 			return
 		}
 		s.mu.Lock()
+		if !s.leader {
+			// The lead went while this job waited for a slot. It had left the queue already, so SetLeader did
+			// not drop it; running it now would title beside the new leader.
+			s.finishLocked(j, StateFailed, "", "leader_changed")
+			metrics.TitlerJobs.WithLabelValues("dropped").Inc()
+			s.mu.Unlock()
+			<-s.sem
+			continue // the top of the loop ends this worker
+		}
 		j.state = StateRunning
 		s.running++
 		metrics.TitlerRunning.Set(float64(s.running))

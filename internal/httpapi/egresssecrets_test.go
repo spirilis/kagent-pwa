@@ -1,7 +1,9 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -11,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/spirilis/kagent-pwa/internal/authn"
+	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
+	"github.com/spirilis/kagent-pwa/internal/identity"
 	"github.com/spirilis/kagent-pwa/internal/kube"
 	"github.com/spirilis/kagent-pwa/internal/manualsecret"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
@@ -53,6 +57,12 @@ func (k *kubeFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func secretsServer(t *testing.T, withKube bool) (http.Handler, *kubeFake, string) {
 	t.Helper()
+	return secretsServerWith(t, withKube, nil)
+}
+
+// secretsServerWith is secretsServer with an Authorizer (the RBAC hook).
+func secretsServerWith(t *testing.T, withKube bool, authz grpcproxy.Authorizer) (http.Handler, *kubeFake, string) {
+	t.Helper()
 	hash, _ := authn.HashPassword(pw)
 	auth, err := authn.New(authn.Options{LocalUsers: map[string][]byte{"alice": []byte(hash)}})
 	if err != nil {
@@ -60,7 +70,7 @@ func secretsServer(t *testing.T, withKube bool) (http.Handler, *kubeFake, string
 	}
 	as, _ := upstream.New("trusted-proxy", "sub")
 	kf := &kubeFake{secrets: map[string]json.RawMessage{}}
-	s := &Server{Version: "test", Auth: auth, Proxy: http.NotFoundHandler(), Asserter: as, Namespace: "kagent", Logger: slog.New(slog.DiscardHandler)}
+	s := &Server{Version: "test", Auth: auth, Proxy: http.NotFoundHandler(), Asserter: as, Namespace: "kagent", Authz: authz, Logger: slog.New(slog.DiscardHandler)}
 	if withKube {
 		ks := httptest.NewServer(kf)
 		t.Cleanup(ks.Close)
@@ -73,6 +83,37 @@ func secretsServer(t *testing.T, withKube bool) (http.Handler, *kubeFake, string
 	h := s.Handler()
 	tok, _ := login(t, h, "alice", pw)
 	return h, kf, tok
+}
+
+// refuse is an Authorizer that refuses the verbs it lists.
+type refuse []string
+
+func (v refuse) Authorize(_ context.Context, _ identity.User, _ string, m grpcproxy.Method) error {
+	for _, verb := range v {
+		if m.Verb == verb {
+			return errors.New("not allowed to " + verb + " " + m.Resource)
+		}
+	}
+	return nil
+}
+
+// The read asks the Authorizer as the write does: which keys a policy's Secret holds is not for everyone
+// once there are rules.
+func TestEgressSecretReadAndWriteAskTheAuthorizer(t *testing.T) {
+	h, kf, tok := secretsServerWith(t, true, refuse{"get"})
+	if rec := do(h, "GET", "/api/v1/egress-secrets/github-api", tok, nil, ""); rec.Code != 403 {
+		t.Errorf("a refused read: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, `{"keys":["token"],"values":{"token":"v"}}`); rec.Code != 200 {
+		t.Errorf("the write, which is allowed: %d %s", rec.Code, rec.Body.String())
+	}
+	h, kf, tok = secretsServerWith(t, true, refuse{"update"})
+	if rec := do(h, "PUT", "/api/v1/egress-secrets/github-api", tok, nil, `{"keys":["token"],"values":{"token":"v"}}`); rec.Code != 403 || len(kf.secrets) != 0 {
+		t.Errorf("a refused write: %d, secrets written %d", rec.Code, len(kf.secrets))
+	}
+	if rec := do(h, "GET", "/api/v1/egress-secrets/github-api", tok, nil, ""); rec.Code != 200 {
+		t.Errorf("the read, which is allowed: %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestEgressSecretWriteAndRead(t *testing.T) {

@@ -422,6 +422,43 @@ func TestFailedTurnAndLosingTheLead(t *testing.T) {
 	}
 }
 
+// The lead goes while a job waits for a free slot. The job has left its queue by then, so dropping the queues
+// does not reach it; it must not run when the slot frees (the new leader titles from then on).
+func TestLeadLostWhileAJobWaitsForASlot(t *testing.T) {
+	f := newFake()
+	f.gate = make(chan struct{})
+	s := newService(t, f, Options{MaxConcurrent: 1})
+	a := f.add("alice", k8sRef, "", 0, answered("a"))
+	b := f.add("bob", k8sRef, "", 0, answered("b"))
+	if _, err := s.Request(context.Background(), user("alice"), a); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "alice's turn holds the only slot", func() bool { return f.running.Load() == 1 })
+	if _, err := s.Request(context.Background(), user("bob"), b); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "bob's job has left the queue and waits for the slot", func() bool { return s.Stats().Queued == 0 })
+
+	s.SetLeader(false)
+	close(f.gate) // alice's turn ends and frees the slot
+	wait(t, "bob's job is dropped", func() bool { return s.Status(user("bob"), []string{b})[b].State == StateFailed })
+	if st := s.Status(user("bob"), []string{b})[b]; st.Error != "leader_changed" {
+		t.Errorf("bob's job = %+v, want leader_changed", st)
+	}
+	if f.name(b) != "" || len(f.live("bob", titlerRef)) != 0 {
+		t.Errorf("bob's chat was titled after the lead was lost: name %q, titler chats %d", f.name(b), len(f.live("bob", titlerRef)))
+	}
+
+	// Neither the slot nor bob's worker is left held: with the lead back, his next request runs.
+	wait(t, "nothing running", func() bool { return s.Stats().Running == 0 })
+	s.SetLeader(true)
+	c := f.add("bob", k8sRef, "", 0, answered("c"))
+	if _, err := s.Request(context.Background(), user("bob"), c); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "bob's next chat is titled", func() bool { return s.Status(user("bob"), []string{c})[c].State == StateDone })
+}
+
 func TestPlan(t *testing.T) {
 	ss := func(specs ...string) []*apiv1.Session {
 		var out []*apiv1.Session

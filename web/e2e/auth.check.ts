@@ -37,8 +37,10 @@ function stand(api: (bearer: string | null) => number, token: () => Response = (
   }) as typeof fetch
 }
 const HOUR = 3_600_000
-const oauth = (access: string, refresh: string, expiresIn = HOUR) => saveCredentials({ kind: 'oauth', clientId: 'ui', access, refresh, expiresAt: Date.now() + expiresIn })
-const local = (token: string) => saveCredentials({ kind: 'local', token, expiresAt: Date.now() + HOUR })
+// `session` names the sign-in, as finishOAuth and localLogin set it. Left out: credentials an earlier version stored.
+const oauth = (access: string, refresh: string, expiresIn = HOUR, session?: string) => saveCredentials({ kind: 'oauth', clientId: 'ui', access, refresh, expiresAt: Date.now() + expiresIn, session })
+const local = (token: string, session?: string) => saveCredentials({ kind: 'local', token, expiresAt: Date.now() + HOUR, session })
+const session = () => loadCredentials()?.session
 const issued = (access: string, refresh: string) => () => new Response(JSON.stringify({ access_token: access, refresh_token: refresh, expires_in: 3600 }), { status: 200 })
 const access = () => { const c = loadCredentials(); return c?.kind === 'oauth' ? `${c.access}/${c.refresh}` : c?.kind === 'local' ? c.token : null }
 const bearers = () => seen.map((s) => s.bearer).join(',')
@@ -126,6 +128,96 @@ clearCredentials()
 stand(() => 401)
 res = await authorizedFetch('/api/x')
 ok(res.status === 401 && signedOut === 1, `a 401 with nobody signed in reports signed out: out=${signedOut}`)
+
+// ---------- a different sign-in is stored by the time the 401 arrives (another tab signed out and in) ----------
+
+// OAuth sign-in A's request, answered when OAuth sign-in B is stored. B's token is not "A's token, refreshed
+// by another tab": the request is not sent again under it, nothing is refreshed, and B stays.
+oauth('A0', 'AR0', HOUR, 'a')
+stand((b) => {
+  if (b === 'A0') { oauth('B0', 'BR0', HOUR, 'b'); return 401 }
+  return 200
+}, issued('X', 'XR'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && tokenCalls === 0 && bearers() === 'A0' && signedOut === 0 && access() === 'B0/BR0', `a 401 for an earlier OAuth sign-in is not replayed under the new one: ${res.status} token calls=${tokenCalls} sent=[${bearers()}] out=${signedOut} ${access()}`)
+
+// The same from a local session to an OAuth one.
+clearCredentials()
+local('L0', 'a')
+stand((b) => {
+  if (b === 'L0') { oauth('B0', 'BR0', HOUR, 'b'); return 401 }
+  return 200
+}, issued('X', 'XR'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && tokenCalls === 0 && bearers() === 'L0' && signedOut === 0 && access() === 'B0/BR0', `a 401 for an earlier local session is not replayed under a new OAuth sign-in: ${res.status} token calls=${tokenCalls} sent=[${bearers()}] out=${signedOut} ${access()}`)
+
+// Sign-in B lands while A's refresh is at the token endpoint, which refuses A's refresh token. That ends A,
+// which is already gone: B is not signed out.
+oauth('A0', 'AR0', HOUR, 'a')
+stand(() => 401, () => { oauth('B0', 'BR0', HOUR, 'b'); return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }) })
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && tokenCalls === 1 && signedOut === 0 && access() === 'B0/BR0' && bearers() === 'A0', `a refresh refused after a new sign-in leaves the new one in place: out=${signedOut} ${access()} sent=[${bearers()}]`)
+
+// The same, and the token endpoint grants A's refresh: A's new tokens must not replace B's, nor carry the request.
+oauth('A0', 'AR0', HOUR, 'a')
+stand((b) => (b === 'A1' || b === 'B0' ? 200 : 401), () => { oauth('B0', 'BR0', HOUR, 'b'); return issued('A1', 'AR1')() })
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && signedOut === 0 && access() === 'B0/BR0' && session() === 'b' && bearers() === 'A0', `a refresh granted after a new sign-in does not overwrite it: ${res.status} out=${signedOut} ${access()} session=${session()} sent=[${bearers()}]`)
+
+// Sign-in B lands while the retry is out, and the retry is refused: B is not signed out.
+oauth('A0', 'AR0', HOUR, 'a')
+stand((b) => {
+  if (b === 'A1') oauth('B0', 'BR0', HOUR, 'b')
+  return 401
+}, issued('A1', 'AR1'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && signedOut === 0 && access() === 'B0/BR0' && bearers() === 'A0,A1', `a retry refused after a new sign-in leaves the new one in place: out=${signedOut} ${access()} sent=[${bearers()}]`)
+
+// A token near its end whose refresh is refused: that ends A (signed out once), and the request goes out
+// without a token. A sign-in that lands before its 401 is left alone.
+oauth('A0', 'AR0', 10_000, 'a')
+stand((b) => {
+  if (b === null) { oauth('B0', 'BR0', HOUR, 'b'); return 401 }
+  return 200
+}, () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 }))
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && signedOut === 1 && access() === 'B0/BR0', `after a refused early refresh, the tokenless 401 leaves a later sign-in alone: out=${signedOut} ${access()}`)
+
+// ---------- the sign-in's id ----------
+
+// It survives a refresh: the next 401 still belongs to the same sign-in, and is refreshed and retried.
+oauth('A0', 'AR0', HOUR, 'a')
+stand((b) => (b === 'A1' ? 200 : 401), issued('A1', 'AR1'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 200 && session() === 'a' && access() === 'A1/AR1', `the sign-in's id is kept through a refresh: session=${session()} ${access()}`)
+stand((b) => (b === 'A2' ? 200 : 401), issued('A2', 'AR2'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 200 && tokenCalls === 1 && bearers() === 'A1,A2' && session() === 'a', `and the refreshed sign-in is refreshed again: ${res.status} ${bearers()} session=${session()}`)
+
+// Another tab's refresh of the same sign-in is still reused (the id matches).
+oauth('A0', 'AR0', HOUR, 'a')
+stand((b) => {
+  if (b === 'A0') { oauth('A1', 'AR1', HOUR, 'a'); return 401 }
+  return b === 'A1' ? 200 : 401
+}, issued('X', 'XR'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 200 && tokenCalls === 0 && bearers() === 'A0,A1', `another tab's refresh of the same sign-in is reused: ${res.status} token calls=${tokenCalls} ${bearers()}`)
+
+// Credentials stored by 0.1.28 have no id. They are refreshed as before and are given none (the first block
+// above already runs on such credentials).
+oauth('T0', 'R0')
+stand((b) => (b === 'T1' ? 200 : 401), issued('T1', 'R1'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 200 && access() === 'T1/R1' && session() === undefined, `credentials without an id refresh as before and get none: ${res.status} ${access()} session=${session()}`)
+
+// A new sign-in over such credentials is a different one.
+oauth('T0', 'R0')
+stand((b) => {
+  if (b === 'T0') { oauth('B0', 'BR0', HOUR, 'b'); return 401 }
+  return 200
+}, issued('X', 'XR'))
+res = await authorizedFetch('/api/x')
+ok(res.status === 401 && tokenCalls === 0 && bearers() === 'T0' && access() === 'B0/BR0', `a 401 for credentials without an id is not replayed under a new sign-in: sent=[${bearers()}] ${access()}`)
 
 if (fails) {
   console.error(`${fails} failed`)

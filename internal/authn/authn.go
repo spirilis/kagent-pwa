@@ -347,8 +347,12 @@ func problem(w http.ResponseWriter, status int, code, detail string) {
 // userFrom turns an OAuth principal into the app's User. The issuer is the provider's own (https://github.com,
 // or the OIDC issuer URL), so the identity asserted upstream matches what oauth2-proxy would have sent.
 func (a *Authenticator) userFrom(p *auth.Principal) (identity.User, error) {
+	iss := a.issuers[p.Provider]
+	if iss == "" { // a provider this server does not know: no identity is asserted with an empty issuer
+		return identity.User{}, fmt.Errorf("no issuer is configured for provider %q", p.Provider)
+	}
 	return identity.New(identity.Facts{
-		Provider: p.Provider, Issuer: a.issuers[p.Provider], Subject: p.Subject,
+		Provider: p.Provider, Issuer: iss, Subject: p.Subject,
 		ID:       strings.TrimPrefix(p.ID, p.Provider+":"),
 		Username: p.Username, Email: p.Email, EmailVerified: p.EmailVerified, DisplayName: p.Name,
 		Groups: p.Groups,
