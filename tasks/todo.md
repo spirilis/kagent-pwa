@@ -956,3 +956,5 @@ it needing a change here: #3953 caps a blocking replay of an accepted SendMessag
 message id every time, the browser only streams), #3969 turns kagent's conversation record page into a dialog (no
 links to it here). Not taken: `@connectrpc/connect` 2.4.1 (here 2.3.0; `connect-node` would move with it). Checks:
 `make test vet`.
+
+Deployed 0.1.34 on linode with `upgr.sh 0.1.34` (rev 37): pod on `kagent-pwa:0.1.34`, 1/1 ready, `/healthz` and `/ui/` 200.
