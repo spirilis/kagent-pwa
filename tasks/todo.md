@@ -947,3 +947,12 @@ linode values. Optional later: call `/revoke` from the UI's sign-out.
 
 Deployed 0.1.33 on linode with `upgr.sh 0.1.33` (rev 36): pod on the pushed digest; live metadata advertises `/revoke`,
 an empty POST there is 400 `invalid_client`, `/healthz` and `/ui/` 200.
+
+**Sync with kagent c546c7e (0.1.34).** kagent is on upstream `main`, where the EgressRule authentications array
+landed as #3762. `make sync` changed only the three `SOURCE` files: the generated clients, the conversation code and
+the Go stubs are the same bytes as at a7d19c0, and P1, C1 and the attachments cut still apply. The pin now names a
+commit on `origin/main` (a7d19c0 was on no branch, so `make sync-go` could not find it). Upstream since then, none of
+it needing a change here: #3953 caps a blocking replay of an accepted SendMessage at 30 s (the titler sends a new
+message id every time, the browser only streams), #3969 turns kagent's conversation record page into a dialog (no
+links to it here). Not taken: `@connectrpc/connect` 2.4.1 (here 2.3.0; `connect-node` would move with it). Checks:
+`make test vet`.
