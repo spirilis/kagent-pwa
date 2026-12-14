@@ -12,7 +12,8 @@ Object.assign(globalThis, {
     removeItem: (k: string) => void store.delete(k),
   },
 })
-const { authorizedFetch, loadCredentials, saveCredentials, clearCredentials, setSignedOutHandler } = await import('../src/auth')
+const { authorizedFetch, loadCredentials, saveCredentials, clearCredentials, setSignedOutHandler, oauthTimes } = await import('../src/auth')
+const { duration } = await import('../src/components/duration')
 
 let signedOut = 0
 setSignedOutHandler(() => { signedOut++ })
@@ -218,6 +219,39 @@ stand((b) => {
 }, issued('X', 'XR'))
 res = await authorizedFetch('/api/x')
 ok(res.status === 401 && tokenCalls === 0 && bearers() === 'T0' && access() === 'B0/BR0', `a 401 for credentials without an id is not replayed under a new sign-in: sent=[${bearers()}] ${access()}`)
+
+// ---------- the About card's clock ----------
+
+// A refresh keeps when the sign-in began and resets when the token was issued.
+{
+  const began = Date.now() - 3 * HOUR
+  saveCredentials({ kind: 'oauth', clientId: 'ui', access: 'T0', refresh: 'R0', expiresAt: Date.now() - 1000, session: 's', signedInAt: began, issuedAt: began + 2 * HOUR })
+  stand((b) => (b === 'T1' ? 200 : 401), issued('T1', 'R1'))
+  const before = Date.now()
+  res = await authorizedFetch('/api/x')
+  const c = loadCredentials()
+  ok(res.status === 200 && c?.kind === 'oauth' && c.signedInAt === began && (c.issuedAt ?? 0) >= before && c.session === 's',
+    `a refresh keeps signedInAt and resets issuedAt: ${JSON.stringify(c && { ...c, access: undefined, refresh: undefined })}`)
+  const t = oauthTimes(c, before + 1000)
+  ok(t !== null && t.signedInAgo! >= 3 * HOUR && t.issuedAgo! <= 1000 && t.refreshIn > 58 * 60_000 && t.refreshIn <= 59 * 60_000 + 1000,
+    `oauthTimes: refresh comes a minute before expiry: ${JSON.stringify(t)}`)
+}
+
+// Credentials from an earlier version: neither time is made up, not even by a refresh for signedInAt.
+oauth('T0', 'R0', -1000)
+let t = oauthTimes(loadCredentials(), Date.now())
+ok(t !== null && t.signedInAgo === undefined && t.issuedAgo === undefined && t.refreshIn < 0, `earlier credentials have no times, and an overdue refresh is negative: ${JSON.stringify(t)}`)
+stand((b) => (b === 'T1' ? 200 : 401), issued('T1', 'R1'))
+await authorizedFetch('/api/x')
+t = oauthTimes(loadCredentials(), Date.now())
+ok(t !== null && t.signedInAgo === undefined && t.issuedAgo !== undefined, `after a refresh earlier credentials know when the token was issued, not when the sign-in began: ${JSON.stringify(t)}`)
+
+// Not OAuth: no clock.
+local('L0', 'l')
+ok(oauthTimes(loadCredentials(), Date.now()) === null && oauthTimes(null, Date.now()) === null, 'a local sign-in, or none, has no OAuth clock')
+
+const durs = [[0, '0s'], [42_000, '42s'], [307_000, '5m 07s'], [3_780_000, '1h 03m'], [187_200_000, '2d 4h'], [-5000, '0s']] as const
+ok(durs.every(([ms, want]) => duration(ms) === want), `duration: ${durs.map(([ms]) => duration(ms)).join(', ')}`)
 
 if (fails) {
   console.error(`${fails} failed`)

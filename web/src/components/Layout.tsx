@@ -1,18 +1,20 @@
 // App shell. Phones: a page header and a fixed bottom bar (Chats, Schedules, ☰ More: a sheet with the rest and
 // the theme). Laptops (>= 1024 px): a sidebar with all five instead. A chat is full screen on phones (its
-// composer takes the bottom bar's place).
+// composer takes the bottom bar's place). The kagent tape (sidebar, or a phone page's header) opens the About card.
 import { useQuery } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router'
 import { useWide } from '../hooks'
 import { SystemService } from '../gen/kagent/api/v1/system_pb'
 import { rpc } from '../rpc'
+import { AboutCard } from './AboutCard'
 import { ChatIcon, ClockIcon, Cross, Menu, ShieldIcon, ToolIcon, User } from './Icons'
 import { ThemeSwitch } from './ThemeSwitch'
 import { reducedMotion, useSwipe } from './useSwipe'
 
 interface ShellContext {
   toast: (msg: string) => void
+  about: () => void
 }
 
 const Ctx = createContext<ShellContext | null>(null)
@@ -51,13 +53,14 @@ export function Layout({ children }: { children: ReactNode }) {
   const demo = version.data?.kagentVersion.startsWith('fake')
   const [message, setMessage] = useState<string | null>(null)
   const [menu, setMenu] = useState(false)
+  const [about, setAbout] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const toast = useCallback((msg: string) => {
     setMessage(msg)
     clearTimeout(timer.current)
     timer.current = setTimeout(() => setMessage(null), 3500)
   }, [])
-  const ctx = useMemo(() => ({ toast }), [toast])
+  const ctx = useMemo(() => ({ toast, about: () => setAbout(true) }), [toast])
   const inMore = MORE.some((n) => pathname === n.to || pathname.startsWith(`${n.to}/`))
 
   // A swipe up on the bottom bar opens the sheet.
@@ -69,15 +72,18 @@ export function Layout({ children }: { children: ReactNode }) {
       if (d < -30 || v < -0.3) setMenu(true)
     },
   })
-  // Any navigation puts the sheet away.
-  useEffect(() => setMenu(false), [pathname])
+  // Any navigation puts the sheet and the card away.
+  useEffect(() => {
+    setMenu(false)
+    setAbout(false)
+  }, [pathname])
 
   return (
     <Ctx.Provider value={ctx}>
       <div className={immersive ? 'shell immersive' : 'shell'}>
         {wide && (
           <aside className="sidebar">
-            <span className="tape tape-y brand">kagent</span>
+            <Brand />
             <nav className="side-links" aria-label="Main">
               {NAV.map((n) => <NavLink key={n.to} to={n.to}>{n.icon}{n.label}</NavLink>)}
             </nav>
@@ -99,6 +105,8 @@ export function Layout({ children }: { children: ReactNode }) {
           </nav>
         )}
         {!wide && <MenuSheet open={menu} onClose={() => setMenu(false)} />}
+        {/* Mounted only while open: it reads the clock every second, and it isn't in the page's way when shut. */}
+        {about && <AboutCard open onClose={() => setAbout(false)} />}
         {message && <div className="toast" role="status">{message}</div>}
       </div>
     </Ctx.Provider>
@@ -164,12 +172,18 @@ function MenuSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   )
 }
 
+/** The kagent tape, as a button that opens the About card. */
+function Brand() {
+  const { about } = useShell()
+  return <button type="button" className="tape tape-y brand brand-btn" aria-haspopup="dialog" aria-label="About kagent-pwa" onClick={about}>kagent</button>
+}
+
 /** The sticky phone header: an optional back link, then the page's tape. */
 export function TopBar({ back, backLabel, children }: { back?: string; backLabel?: string; children?: ReactNode }) {
   return (
     <header className="topbar">
       {back ? <NavLink className="back-link" to={back} aria-label={`Back to ${backLabel ?? 'list'}`}>‹ {backLabel ?? 'Back'}</NavLink>
-        : <span className="tape tape-y brand">kagent</span>}
+        : <Brand />}
       <span className="spacer" />
       {children}
     </header>

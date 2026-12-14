@@ -1638,6 +1638,53 @@ try {
 
   // ---------- laptop and monitor (signed in with the same stored credentials) ----------
   const creds = await p.evaluate(() => localStorage.getItem('kagent-pwa.auth'))
+
+  // ---------- the About card (the kagent tape) ----------
+  {
+    const ctx = await browser.newContext({ viewport: { width: 412, height: 891 }, isMobile: true, hasTouch: true })
+    await ctx.addInitScript((c) => localStorage.getItem('kagent-pwa.auth') || localStorage.setItem('kagent-pwa.auth', c), creds)
+    const a = await ctx.newPage()
+    watch(a)
+    const card = a.getByRole('dialog', { name: 'kagent-pwa' })
+    const openCard = async () => {
+      await a.locator('.topbar').getByRole('button', { name: 'About kagent-pwa' }).click()
+      await card.getByText('principal', { exact: true }).waitFor()
+      await card.locator('dd', { hasText: /:/ }).first().waitFor() // the principal, <provider>:<id>
+    }
+    await a.goto(BASE + '/ui/chats')
+    await a.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+    await openCard()
+    const box = await card.boundingBox()
+    check(box && Math.abs(box.width - 412 * 0.7) < 3 && Math.abs(box.height - 891 * 0.7) < 3, `the About card is 70% of the phone screen (${box?.width}x${box?.height})`)
+    const text = await card.innerText()
+    check(/version\s+\S/.test(text) && /kagent\s+\S/.test(text) && /user\s+\S/.test(text) && !text.includes('…'), 'the About card shows the version, kagent and who is signed in', () => text)
+    check(await card.getByRole('group', { name: 'OAuth sign-in' }).count() === 0 && !text.includes('OAuth'), 'a local sign-in shows no OAuth clock', () => text)
+    await fits(a, 'about card')
+    await shoot(a, 'phone-about')
+    await a.keyboard.press('Escape')
+    await card.waitFor({ state: 'hidden' })
+
+    // The same bearer, stored as an OAuth sign-in two hours old whose token was issued 20 minutes ago.
+    await a.evaluate(() => {
+      const c = JSON.parse(localStorage.getItem('kagent-pwa.auth'))
+      const now = Date.now()
+      localStorage.setItem('kagent-pwa.auth', JSON.stringify({ kind: 'oauth', clientId: 'ui', access: c.token, refresh: 'unused', expiresAt: now + 40 * 60_000, session: 'about', signedInAt: now - 2 * 3_600_000, issuedAt: now - 20 * 60_000 }))
+    })
+    await a.reload()
+    await a.getByRole('heading', { name: 'Chats', exact: true }).waitFor()
+    await openCard()
+    const clock = card.getByRole('group', { name: 'OAuth sign-in' })
+    await clock.waitFor()
+    const first = await clock.innerText()
+    check(/signed in\s+2h 0\dm ago/.test(first) && /token issued\s+20m \d\ds ago/.test(first) && /refresh\s+in 38m \d\ds/.test(first), 'an OAuth sign-in shows its age, its token\'s and the next refresh', () => first)
+    await a.waitForTimeout(2100)
+    const later = await clock.innerText()
+    check(later !== first, 'the OAuth clock ticks while the card is open', () => later)
+    await shoot(a, 'phone-about-oauth')
+    await a.getByRole('button', { name: 'Close about' }).click()
+    await card.waitFor({ state: 'hidden' })
+    await ctx.close()
+  }
   for (const [w, h] of [[1440, 900], [2560, 1440]]) {
     const ctx = await browser.newContext({ viewport: { width: w, height: h } })
     await ctx.addInitScript((c) => localStorage.setItem('kagent-pwa.auth', c), creds)
@@ -1653,6 +1700,13 @@ try {
     if (w === 1440) {
       check(await l.getByRole('button', { name: `Run ${MORNING} now` }).isVisible(), '1440px shows a row\'s actions without a swipe')
       await shoot(l, `laptop-${w}`)
+      await l.locator('.sidebar').getByRole('button', { name: 'About kagent-pwa' }).click()
+      const about = l.getByRole('dialog', { name: 'kagent-pwa' })
+      await about.getByText('principal', { exact: true }).waitFor()
+      const ab = await about.boundingBox()
+      check(ab && Math.abs(ab.width - w * 0.7) < 3, `${w}px: the sidebar's kagent tape opens the About card at 70% (${ab?.width}px)`)
+      await l.keyboard.press('Escape')
+      await about.waitFor({ state: 'hidden' })
       await l.goto(BASE + '/ui/chats')
       const dots = l.getByRole('list', { name: 'Recent chats' }).getByRole('button', { name: /^Actions for/ })
       await dots.first().click()

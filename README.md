@@ -14,6 +14,8 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
 - **Egress**: EgressPolicies. A rule's credential is a Secret, an Actor JWT, an external
   [credential provider](#credential-providers), or a value typed straight into the form (see below).
 - **Me**: who you are, and the theme (System, Light or Dark, saved per device).
+- **The kagent tape** (top left) opens an About card: the version, who is signed in, and for an OAuth sign-in how
+  old it and its access token are and when the token is next refreshed.
 
 Chats are titled for you after each turn (see [Chat titles](#chat-titles)); tap a chat's title to rename it.
 

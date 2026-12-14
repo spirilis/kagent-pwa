@@ -14,9 +14,15 @@ const REFRESH_EARLY_MS = 60_000
 // `session` names one sign-in. It is set when the sign-in completes and kept through every refresh, so a
 // refreshed token and the one it replaced are told apart from a different sign-in. Credentials stored by an
 // earlier version have none, and none is added to them: two tabs would each make up their own.
+// OAuth also keeps when the sign-in completed (`signedInAt`, kept through refreshes) and when the access token
+// in hand was issued (`issuedAt`, reset by each refresh). Earlier versions stored neither; `issuedAt` appears at
+// the next refresh, `signedInAt` only at the next sign-in.
 export type Credentials =
   | { kind: 'local'; token: string; expiresAt: number; session?: string }
-  | { kind: 'oauth'; clientId: string; access: string; refresh: string; expiresAt: number; session?: string }
+  | {
+    kind: 'oauth'; clientId: string; access: string; refresh: string; expiresAt: number; session?: string
+    signedInAt?: number; issuedAt?: number
+  }
 
 /** Which sign-in the credentials are: null for none. Without a `session` (stored by an earlier version), a
  * local token stands for itself (it never changes) and every OAuth sign-in counts as the same one. */
@@ -116,13 +122,16 @@ async function refresh(staleAccess: string, key: string | null): Promise<string 
     if (c.access !== staleAccess && c.expiresAt - REFRESH_EARLY_MS > Date.now()) return c.access
     try {
       const t = await tokenRequest({ grant_type: 'refresh_token', refresh_token: c.refresh, client_id: c.clientId })
+      const now = Date.now()
       const next: Credentials = {
         kind: 'oauth',
         clientId: c.clientId,
         access: t.access_token,
         refresh: t.refresh_token || c.refresh,
-        expiresAt: Date.now() + t.expires_in * 1000,
+        expiresAt: now + t.expires_in * 1000,
         session: c.session,
+        signedInAt: c.signedInAt,
+        issuedAt: now,
       }
       // Signed out, or in again, while the token endpoint answered: these tokens belong to a sign-in that is
       // over, and must not replace the new one.
@@ -156,6 +165,19 @@ async function current(allowCached = true): Promise<{ token: string | null; key:
   } catch {
     // No verdict (Unavailable): send the old token and let the server answer; the sign-in stays.
     return { token: c.access, key }
+  }
+}
+
+/** The OAuth sign-in's clock, for showing: how long ago it began and its token was issued (undefined when
+ * credentials from an earlier version don't say), and how long until the token is refreshed. The refresh happens
+ * on the first request after that point, so `refreshIn` can go below zero while the app is idle. null: not
+ * signed in with OAuth. */
+export function oauthTimes(c: Credentials | null, now: number): { signedInAgo?: number; issuedAgo?: number; refreshIn: number } | null {
+  if (c?.kind !== 'oauth') return null
+  return {
+    signedInAgo: c.signedInAt === undefined ? undefined : now - c.signedInAt,
+    issuedAgo: c.issuedAt === undefined ? undefined : now - c.issuedAt,
+    refreshIn: c.expiresAt - REFRESH_EARLY_MS - now,
   }
 }
 
@@ -251,13 +273,16 @@ export async function finishOAuth(search: string): Promise<string> {
     client_id: pending.clientId,
     code_verifier: pending.verifier,
   })
+  const now = Date.now()
   saveCredentials({
     kind: 'oauth',
     clientId: pending.clientId,
     access: t.access_token,
     refresh: t.refresh_token,
-    expiresAt: Date.now() + t.expires_in * 1000,
+    expiresAt: now + t.expires_in * 1000,
     session: randomId(),
+    signedInAt: now,
+    issuedAt: now,
   })
   return pending.returnTo || '/'
 }

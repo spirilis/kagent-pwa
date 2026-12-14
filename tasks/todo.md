@@ -924,3 +924,15 @@ ready agent a new revision. The connection-banner step of the smoke had a race: 
 once after about a second, that retry could land after the unroute, and the banner then recovered before Retry
 was pressed. It now waits 2 s before the unroute. Checks: go vet, go test, `make test`, tsc, the fake selftest
 (82 checks) and the smoke (290 PASS, 0 FAIL; 7 new).
+
+**Review (0.1.32, About card).** Tapping the kagent tape (phone header, laptop sidebar) opens a modal card, 70% of
+the screen: kagent-pwa's version, kagent's, the signed-in user (name and principal; Me has the rest), and for an
+OAuth sign-in a live clock: signed in N ago, token issued N ago, refresh in N ("due with the next request" once
+passed, since the refresh is lazy). OAuth credentials now keep `signedInAt` (set at sign-in, carried through every
+refresh) and `issuedAt` (reset by each refresh). Credentials stored by earlier versions get neither made up:
+`issuedAt` appears at the next refresh, `signedInAt` at the next sign-in. The card re-reads storage every second,
+so a refresh by a request or another tab shows. It is mounted only while open (a closed dialog labelled
+"kagent-pwa" matched the smoke's `getByLabel('Agent')`). Pages with a back link and the full-screen chat have no
+tape, so no card there. Checks: tsc, `make test` (auth:check +6: carry/reset on refresh, legacy credentials,
+local, duration formatting), and the smoke (297 PASS, 0 FAIL; 7 new, including the OAuth rows rendered against the
+real server by storing the local bearer as OAuth credentials).

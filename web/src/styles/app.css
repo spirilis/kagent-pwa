@@ -425,6 +425,10 @@ select.input { appearance: auto; }
 .card-dialog-title { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; word-break: break-word; }
 .card-dialog-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 18px; }
 .card-dialog-body .kv dd { word-break: break-word; }
+/* The About card (components/AboutCard.tsx), opened from the kagent tape: 70% of the screen. */
+.brand-btn { border: 0; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.brand-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.card-dialog.about-card { width: 70vw; max-width: 70vw; height: 70dvh; max-height: 70dvh; }
 .dl-part { display: flex; flex-direction: column; gap: 8px; }
 .dl-part > .eyebrow { margin: 0; }
 .tags { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
