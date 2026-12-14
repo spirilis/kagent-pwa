@@ -193,6 +193,22 @@ func (f *flaky) Sweep(ctx context.Context, now time.Time, age time.Duration) (in
 	return f.Storage.(auth.Sweeper).Sweep(ctx, now, age)
 }
 
+// The atomic claim a code and a refresh token are redeemed by (generic-go-mcp v0.15.0). Without it the
+// library falls back to get and delete, which is not what production runs. A refresh during the outage
+// fails like the read above.
+func (f *flaky) TakeAuthCode(ctx context.Context, code string) (*auth.AuthorizationCode, error) {
+	return f.Storage.(auth.TokenTaker).TakeAuthCode(ctx, code)
+}
+
+func (f *flaky) TakeRefreshToken(ctx context.Context, tok string) (*auth.RefreshToken, error) {
+	if f.down.Load() {
+		return nil, errDown
+	}
+	return f.Storage.(auth.TokenTaker).TakeRefreshToken(ctx, tok)
+}
+
+var _ auth.TokenTaker = (*flaky)(nil)
+
 // Replicas share the users file and the session key. One hash, not one per replica: a local token carries a
 // fingerprint of its user's hash, so a different hash (a changed password) ends the session.
 var (

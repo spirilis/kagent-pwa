@@ -936,3 +936,11 @@ so a refresh by a request or another tab shows. It is mounted only while open (a
 tape, so no card there. Checks: tsc, `make test` (auth:check +6: carry/reset on refresh, legacy credentials,
 local, duration formatting), and the smoke (297 PASS, 0 FAIL; 7 new, including the OAuth rows rendered against the
 real server by storing the local bearer as OAuth credentials).
+
+**generic-go-mcp v0.15.1 (0.1.33).** Bump only in the server: the library's routes are mounted whole, so its new
+`/revoke` is served, and the config decoder already refused unknown keys. The `flaky` store wrapper in
+`replicas_test.go` now forwards `auth.TokenTaker` (the atomic claim of a code or refresh token, failing like the reads
+while down), so the replica and outage tests run the path production runs instead of the get+delete fallback.
+Checks: vet, `go test -race -count=1 ./...` (107, none skipped; two replicas on one file store, and the BoltDB control),
+`make test` (egress, agents and auth checks), `make ui-test` (297 PASS, all passed), `helm lint`, render with the
+linode values. Optional later: call `/revoke` from the UI's sign-out.

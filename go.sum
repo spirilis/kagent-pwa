@@ -40,8 +40,8 @@ github.com/prometheus/procfs v0.21.1/go.mod h1:aB55Cww9pdSJVHk0hUf0inxWyyjPogFIj
 github.com/rogpeppe/go-internal v1.6.1/go.mod h1:xXDCJY+GAPziupqXw64V24skbSoqbTEfhy4qGm1nDQc=
 github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=
 github.com/rogpeppe/go-internal v1.16.0/go.mod h1:DrUVZyrJU+txYW5/1kwtXQSMFio52ZOxX7yM1VHvnxs=
-github.com/spirilis/generic-go-mcp v0.14.1 h1:wFWYRQwbmQz6za5oJEProTi3TNXJ2j95BJ8ff5JaGUg=
-github.com/spirilis/generic-go-mcp v0.14.1/go.mod h1:0XPd/BG0JSiMdaMchWGk0lgHsNg6842+vZUjfTLhtCE=
+github.com/spirilis/generic-go-mcp v0.15.1 h1:ffEn+ktAh3SNoYv/PyrmsZXsNImJwHupjeL4IhUCWOk=
+github.com/spirilis/generic-go-mcp v0.15.1/go.mod h1:0XPd/BG0JSiMdaMchWGk0lgHsNg6842+vZUjfTLhtCE=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
 github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
 go.etcd.io/bbolt v1.4.3 h1:dEadXpI6G79deX5prL3QRNP6JB8UxVkqo4UPnHaNXJo=
