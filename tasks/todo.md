@@ -944,3 +944,6 @@ while down), so the replica and outage tests run the path production runs instea
 Checks: vet, `go test -race -count=1 ./...` (107, none skipped; two replicas on one file store, and the BoltDB control),
 `make test` (egress, agents and auth checks), `make ui-test` (297 PASS, all passed), `helm lint`, render with the
 linode values. Optional later: call `/revoke` from the UI's sign-out.
+
+Deployed 0.1.33 on linode with `upgr.sh 0.1.33` (rev 36): pod on the pushed digest; live metadata advertises `/revoke`,
+an empty POST there is 400 `invalid_client`, `/healthz` and `/ui/` 200.
