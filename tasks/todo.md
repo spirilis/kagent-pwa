@@ -998,3 +998,5 @@ Deployed 0.1.35 on linode with `upgr.sh 0.1.35` (rev 38): pod on `kagent-pwa:0.1
 - [x] `Layout`: a pushed or replaced page opens at the top. The browser's back and forward keep restoring the place, and a
   chat still goes to its newest message.
 - [x] Smoke: back from a scrolled chat, on a short screen, opens Chats at the top.
+
+Deployed 0.1.36 on linode with `upgr.sh 0.1.36` (rev 39): pod on `kagent-pwa:0.1.36`, ready, `/healthz` and `/ui/` 200.
