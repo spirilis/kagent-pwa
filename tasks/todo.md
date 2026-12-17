@@ -987,4 +987,7 @@ controller exited" while the fake was fine, and leave it running: the first chec
 before `setsid` had made it. It now checks the pid. Left open: linode has `sessions.automaticRecovery` unset, so a chat
 whose runtime crashes mid-turn keeps refusing messages as busy (the app has no `RevertSession`); turning it on lets
 kagent's new sweeper settle such a chat by itself. Checks: `make test vet`, tsc, the fake selftest (85 checks, 3 new),
-the smoke (297 PASS, 0 FAIL). Not deployed.
+the smoke (297 PASS, 0 FAIL).
+
+Deployed 0.1.35 on linode with `upgr.sh 0.1.35` (rev 38): pod on `kagent-pwa:0.1.35`, 1/1 ready, `/healthz` and `/ui/` 200.
+`sessions.automaticRecovery` is now on there too (kagent rev 14, same build), which closes the point left open above.
