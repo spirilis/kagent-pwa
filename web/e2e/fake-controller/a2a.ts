@@ -22,7 +22,7 @@
  * A turn runs detached from the RPC that started it, so a client that
  * disconnects mid-stream still leaves a complete task for `ListTasks`.
  */
-import { clone as pbClone, create, fromJson, type JsonObject, type MessageInitShape } from "@bufbuild/protobuf";
+import { clone as pbClone, create, equals, fromJson, type JsonObject, type MessageInitShape } from "@bufbuild/protobuf";
 import { ValueSchema } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import {
@@ -584,6 +584,13 @@ interface Prepared {
   replay?: boolean;
 }
 
+/** What a resend must repeat (kagent's openingContent): the message without the routing ids and the timeline stamp,
+ * which can be given after the first send. */
+function openingContent(message: Message): Message {
+  const { [POSITION]: _, ...metadata } = message.metadata ?? {};
+  return create(MessageSchema, { ...message, contextId: "", taskId: "", metadata: Object.keys(metadata).length ? metadata : undefined });
+}
+
 /** Validates a send and lays the task down, the way PrepareSend does. */
 function prepareSend(tenant: string, message: Message | undefined, user: string, hitlActive: boolean): Prepared {
   const agentRef = route(tenant);
@@ -608,7 +615,13 @@ function prepareSend(tenant: string, message: Message | undefined, user: string,
   const accepted = message.messageId
     ? tasksOf(session.id).find((r) => r.task.history.some((m) => m.role === Role.USER && m.messageId === message.messageId))
     : undefined;
-  if (accepted) return { rec: accepted, opened: true, replay: true, body: async () => {} };
+  if (accepted) {
+    const original = accepted.task.history.find((m) => m.role === Role.USER && m.messageId === user_.messageId)!;
+    if (!message.taskId && !equals(MessageSchema, openingContent(original), openingContent(user_))) {
+      throw a2aError("message ID was already used with a different request", Code.InvalidArgument, "INVALID_REQUEST");
+    }
+    return { rec: accepted, opened: true, replay: true, body: async () => {} };
+  }
 
   const open = tasksOf(session.id).find((r) => isOpen(r.task.status?.state));
 

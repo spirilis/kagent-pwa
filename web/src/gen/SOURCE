@@ -1,1 +1,1 @@
-c546c7e39ab181bb3a2ce16c25dad63801b889f9 feat(ui): show a conversation's record only in the Conversation details dialog (#3969)
+986ee31d3a5a636922b606f2b44f23b3ad793179 feat(telemetry): record the model endpoint on GenAI chat spans and metrics (#4041)

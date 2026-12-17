@@ -958,3 +958,33 @@ links to it here). Not taken: `@connectrpc/connect` 2.4.1 (here 2.3.0; `connect-
 `make test vet`.
 
 Deployed 0.1.34 on linode with `upgr.sh 0.1.34` (rev 37): pod on `kagent-pwa:0.1.34`, 1/1 ready, `/healthz` and `/ui/` 200.
+
+## Sync with kagent 986ee31d, substrate 737d06e1e (2026-12-17), 0.1.35
+
+linode runs both commits since this morning. Ten kagent commits since c546c7e:
+
+- #4020 a reused `messageId` with different content is refused (INVALID_REQUEST) instead of replaying the old turn.
+  The app complies: a queue item keeps its text with its id, Retry of a started turn takes a new id, the titler makes
+  a new id per send. The fake still replayed whatever came: fixed below.
+- #3970 a lost send names its reason (`KAGENT_RUNTIME_CRASHED` / `KAGENT_RUNTIME_UNAVAILABLE`), and a plain delete works
+  on a crashed chat. Both arrive as `Internal`, which the conversation client does not re-attach after, so the chat
+  shows kagent's message as a failed turn. kagent's UI does not read the reasons either; no third patch here.
+- #3934 incremental artifact saves: off by default, and reads return the whole task either way.
+- #3631, #4056 a WorkerPool in another namespace: harness forms only, which the PWA does not have.
+- #4023 P-384 keys: the PWA calls the controller over plain HTTP and checks none of these tokens.
+- #4041 telemetry, #4052 an e2e test, #4027 a review skill, #4001 istio: nothing here.
+- substrate rc.1..main: volume reference policies in ateapi (unused here), ES384 actor tokens, `*.kagent.svc` egress
+  origins checked against the servicedns CA, policy caching. No change to egress rules or credential providers as the
+  PWA writes them. Its stubs come through kagent's pin and did not change.
+
+- [x] `make sync`; `Chart.yaml` 0.1.35
+- [x] Fake controller: refuse a reused `messageId` with different content, compared as kagent does (`openingContent`)
+- [x] Checks
+
+**Review (0.1.35).** `make sync` changed the three `SOURCE` files and one comment in `system_pb.ts`; P1, C1 and the
+attachments cut still apply. For users 0.1.35 behaves as 0.1.34 does. `make ui-test` could stop with "the fake
+controller exited" while the fake was fine, and leave it running: the first check looked for the fake's process group
+before `setsid` had made it. It now checks the pid. Left open: linode has `sessions.automaticRecovery` unset, so a chat
+whose runtime crashes mid-turn keeps refusing messages as busy (the app has no `RevertSession`); turning it on lets
+kagent's new sweeper settle such a chat by itself. Checks: `make test vet`, tsc, the fake selftest (85 checks, 3 new),
+the smoke (297 PASS, 0 FAIL). Not deployed.

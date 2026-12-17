@@ -51,9 +51,10 @@ ui-test: FAKE_PORT = 28083
 ui-test: METRICS_PORT = 29090
 # Waits (30 s at most) until the server and the fake answer, and fails if either process this recipe started has
 # exited: a taken port makes the server exit, and the smoke would otherwise test someone else's stack.
+# The fake is probed by pid: its process group does not exist until setsid has run.
 WAIT_UP = for i in $$(seq 60); do \
 	    kill -0 $$pid 2>/dev/null || { echo "kagent-pwa exited (is :$(APP_PORT) taken?)"; exit 1; }; \
-	    kill -0 -$$fake 2>/dev/null || { echo "the fake controller exited (is :$(FAKE_PORT) taken? see $(TMP)/fake.log)"; exit 1; }; \
+	    kill -0 $$fake 2>/dev/null || { echo "the fake controller exited (is :$(FAKE_PORT) taken? see $(TMP)/fake.log)"; exit 1; }; \
 	    curl -fs -m 2 -o /dev/null http://127.0.0.1:$(APP_PORT)/healthz && curl -fs -m 2 -o /dev/null http://127.0.0.1:$(FAKE_PORT)/fake/secrets && break; \
 	    [ $$i = 60 ] && { echo "the stack did not come up"; exit 1; }; sleep 0.5; done; \
 	  kill -0 $$pid 2>/dev/null || { echo "kagent-pwa exited (is :$(APP_PORT) taken?)"; exit 1; }

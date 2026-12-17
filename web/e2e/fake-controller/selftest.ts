@@ -214,6 +214,18 @@ async function main(): Promise<void> {
   check((again.at(-1)?.payload.value as Task | undefined)?.status?.state === TaskState.COMPLETED &&
     (await client(A2AService).listTasks({ tenant, contextId: session.id }, alice)).tasks.length === tasksBefore + 1, "the same message id goes through the second time, once");
 
+  console.log("a message id used again");
+  const landed = again.at(-1)!.payload.value as Task;
+  const count = async () => (await client(A2AService).listTasks({ tenant, contextId: session.id }, alice)).tasks.length;
+  const replayed: StreamResponse[] = [];
+  for await (const f of once()) replayed.push(f);
+  check(replayed.length === 1 && (replayed[0].payload.value as Task).id === landed.id && await count() === tasksBefore + 1,
+    "an identical resend of a message that landed answers with its own task and runs nothing");
+  const reused = await expectCode(client(A2AService).sendMessage({ tenant, message: {
+    messageId: onceId, role: Role.USER, contextId: session.id, parts: [{ content: { case: "text", value: "Something else" } }],
+  } }, alice), Code.InvalidArgument, "other text under the same message id is refused");
+  check(reused.findDetails(ErrorInfoSchema)[0]?.reason === "INVALID_REQUEST" && await count() === tasksBefore + 1, "as INVALID_REQUEST, and leaves no task");
+
   console.log("HITL rejection, cancel, subscribe, no-extension");
   const parked2 = await stream(tenant, session.id, "approve a restart");
   const tools2 = (parked2.task.status?.message?.metadata?.[HITL] as { tools: { id: string }[] }).tools;
