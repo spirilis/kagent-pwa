@@ -2,8 +2,8 @@
 // the theme). Laptops (>= 1024 px): a sidebar with all five instead. A chat is full screen on phones (its
 // composer takes the bottom bar's place). The kagent tape (sidebar, or a phone page's header) opens the About card.
 import { useQuery } from '@tanstack/react-query'
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { NavLink, useLocation } from 'react-router'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { NavLink, useLocation, useNavigationType } from 'react-router'
 import { useWide } from '../hooks'
 import { SystemService } from '../gen/kagent/api/v1/system_pb'
 import { rpc } from '../rpc'
@@ -48,7 +48,16 @@ export function useControllerVersion() {
 export function Layout({ children }: { children: ReactNode }) {
   const wide = useWide()
   const { pathname } = useLocation()
-  const immersive = !wide && /^\/chats\/(?!templates\/)[^/]+\/[^/]+\/[^/]+/.test(pathname)
+  const inChat = /^\/chats\/(?!templates\/)[^/]+\/[^/]+\/[^/]+/.test(pathname)
+  const immersive = !wide && inChat
+  // A page opens at its top, not at the last page's scroll position (a chat sits at its bottom, which put Chats at
+  // its end). Not for the browser's own back and forward, which restore the place, nor for a chat, which goes to
+  // its newest message.
+  const how = useNavigationType()
+  useLayoutEffect(() => {
+    if (how !== 'POP' && !inChat) window.scrollTo(0, 0)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname])
   const version = useControllerVersion()
   const demo = version.data?.kagentVersion.startsWith('fake')
   const [message, setMessage] = useState<string | null>(null)

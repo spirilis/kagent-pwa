@@ -991,3 +991,10 @@ the smoke (297 PASS, 0 FAIL).
 
 Deployed 0.1.35 on linode with `upgr.sh 0.1.35` (rev 38): pod on `kagent-pwa:0.1.35`, 1/1 ready, `/healthz` and `/ui/` 200.
 `sessions.automaticRecovery` is now on there too (kagent rev 14, same build), which closes the point left open above.
+
+## Pages open at their top (2026-12-17), 0.1.36
+- [x] Report: leaving a chat showed the Agents, not the Recent chats. Nothing reset the window's scroll on navigation,
+  so Chats opened at the chat's position (its bottom). Reproduced on 0.1.35: chat at 93, list at 93.
+- [x] `Layout`: a pushed or replaced page opens at the top. The browser's back and forward keep restoring the place, and a
+  chat still goes to its newest message.
+- [x] Smoke: back from a scrolled chat, on a short screen, opens Chats at the top.
