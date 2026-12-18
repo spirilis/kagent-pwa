@@ -1032,3 +1032,6 @@ offers no Approve, and a reply in words reaches the model as a new turn that lea
 and Codex harnesses attach it always (`inputRequiredMessage`), one call per pause, so there a scheduled pause can be
 approved, and the per-call card only ever shows for ADK agents. The scheduler's `stop` leaves a paused task alone.
 Checks: `make test vet`, tsc, the fake selftest (90 checks, 5 new), the smoke (316 PASS, 0 FAIL, 18 new), helm lint.
+
+Deployed 0.1.37 on linode with `upgr.sh 0.1.37` (rev 40): pod on `kagent-pwa:0.1.37`, 1/1 ready, `/healthz` and `/ui/` 200.
+Tool approvals are still untried against real kagent there: no agent has `requireApproval` on.
