@@ -750,6 +750,17 @@ try {
   }))
   check(multiClear.card <= multiClear.composer, `the card with its reason field ends above the composer (${Math.round(multiClear.card)} ≤ ${Math.round(multiClear.composer)})`)
   await fits(p, 'approval card with two calls and a reason')
+  // The phone keyboard opens for the reason field: the page gets shorter, and the card's end must stay in reach.
+  await p.setViewportSize({ width: 412, height: 560 })
+  await p.waitForTimeout(400)
+  const kbd = await p.evaluate(() => ({
+    card: document.querySelector('.question').getBoundingClientRect().bottom, composer: document.querySelector('.composer').getBoundingClientRect().top,
+    field: document.querySelector('.ask-reason').getBoundingClientRect().top, bar: document.querySelector('.chat-top').getBoundingClientRect().bottom,
+  }))
+  check(kbd.card <= kbd.composer && kbd.field >= kbd.bar,
+    `with the keyboard open the card still ends above the composer and the reason field shows (${Math.round(kbd.card)} ≤ ${Math.round(kbd.composer)}; field at ${Math.round(kbd.field)}, bar ends at ${Math.round(kbd.bar)})`)
+  await p.setViewportSize({ width: 412, height: 891 })
+  await p.waitForTimeout(300)
   await shoot(p, 'phone-approval-each')
   await submit.click()
   await multi.waitFor({ state: 'detached', timeout: 15000 })

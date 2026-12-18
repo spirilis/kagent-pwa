@@ -95,3 +95,13 @@ saw the multi-part shape.
   count check that stops the sync when the anchor moves. Otherwise the next sync drops the edit without a word. In
   0.1.11 and 0.1.17, `useConversation.ts`, `a2aGrpcConversationClient.ts` and `types.ts` were edited by hand and
   the script copied over them. Only `attachments.ts` had its cut in the script. (0.1.30)
+
+- "kagent does X" read from one runtime's code is a claim about that runtime. kagent has two A2A executors
+  (`go/adk/pkg/a2a` for its own runtime, `go/harness/runtime/a2a` for Claude and Codex), and they differ: I told the
+  user a scheduled run's approval can never be answered after reading only the ADK one, where the harness one attaches
+  the payload always. Before reporting runtime behaviour, grep both, and say which agents on the cluster use which.
+  (0.1.37)
+
+- A card that grows after it is shown (a field opens, a row appears) and a screen that shrinks (the phone keyboard)
+  both move a chat's end under the sticky composer; the scroll-to-end only ran on new messages. Check any new control
+  in a chat at 412x560 as well as 412x891. (0.1.37)

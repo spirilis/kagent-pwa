@@ -1023,6 +1023,12 @@ calls only and shows under the call in the transcript, also after a reload. Chat
 state of the chat's newest task, read from the ListTasks pages the lists already fetched (no new requests); the chat
 page updates the cached lists as a question arrives or is answered. The first smoke run caught that the card's end
 slid under the composer when a reason field opened: the card now tells the page it grew.
-Found and not fixed (upstream): kagent's scheduler sends its prompt without the HITL extension, so a scheduled run that
-needs approval pauses with prose only and no decision ids. It can be marked but not approved, only given up on.
-Checks: `make test vet`, tsc, the fake selftest (90 checks, 5 new), the smoke (315 PASS, 0 FAIL, 17 new), helm lint.
+A one-off check with the screen shortened as the keyboard does found the card's buttons under the composer: nothing
+scrolled on a resize. The chat now keeps its end in view on a resize while following (every chat, not only the card).
+Found and not fixed (upstream, read in the source at 986ee31d, not reproduced): kagent's scheduler sends its prompt
+without the HITL extension. The ADK runtimes attach the approval payload only for a caller that activated it
+(`BuildHITLStatusMessage`), so a scheduled run on them pauses with prose and no decision ids: the chat is marked but
+offers no Approve, and a reply in words reaches the model as a new turn that leaves the paused call behind. The Claude
+and Codex harnesses attach it always (`inputRequiredMessage`), one call per pause, so there a scheduled pause can be
+approved, and the per-call card only ever shows for ADK agents. The scheduler's `stop` leaves a paused task alone.
+Checks: `make test vet`, tsc, the fake selftest (90 checks, 5 new), the smoke (316 PASS, 0 FAIL, 18 new), helm lint.

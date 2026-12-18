@@ -928,14 +928,21 @@ function useFollowBottom(end: RefObject<HTMLElement | null>) {
     window.addEventListener('touchstart', onTouchStart, { passive: true })
     window.addEventListener('touchmove', onTouchMove, { passive: true })
     window.addEventListener('keydown', onKey)
+    // The phone keyboard opening makes the page shorter (interactive-widget=resizes-content) without scrolling it:
+    // while following, the end (the newest words, or a question's buttons) stays above the composer.
+    const onResize = () => {
+      if (following.current) end.current?.scrollIntoView({ block: 'end' })
+    }
+    window.addEventListener('resize', onResize)
     return () => {
+      window.removeEventListener('resize', onResize)
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('wheel', onWheel)
       window.removeEventListener('touchstart', onTouchStart)
       window.removeEventListener('touchmove', onTouchMove)
       window.removeEventListener('keydown', onKey)
     }
-  }, [])
+  }, [end])
   return { following, behind, setBehind, jump }
 }
 
