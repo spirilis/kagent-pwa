@@ -1,10 +1,12 @@
 // Who you are: your auth.kagent.dev/User first (the subject future RBAC rules will name), then how the
-// controller knows you, sign-out, the theme and this device's chat settings, then the server facts.
+// controller knows you, sign-out, the theme and this device's chat settings (Recent's length, how tool approvals
+// are answered, the titler agent), then the server facts.
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { api, type Info } from '../api'
 import { TopBar, useControllerVersion } from '../components/Layout'
 import { ThemeSwitch } from '../components/ThemeSwitch'
+import { setPerCallApproval, usePerCallApproval } from './chats/approvals'
 import { RECENT_MAX, RECENT_MIN, recentCount, setRecentLimit, useRecentLimit } from './chats/sessions'
 import { setShowTitler, useShowTitler } from './chats/titler'
 
@@ -12,6 +14,7 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
   const me = useQuery({ queryKey: ['whoami'], queryFn: api.whoami })
   const version = useControllerVersion()
   const showTitler = useShowTitler()
+  const perCall = usePerCallApproval()
   const u = me.data?.user
   const c = me.data?.controller
   return (
@@ -58,6 +61,15 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
         <RecentLimitField />
         <p className="hint">How many chats ({RECENT_MIN}–{RECENT_MAX}) Chats lists under Recent. A chat opened from there swipes through the
           same ones (on this device).</p>
+      </section>
+      <section className="section">
+        <label className="check">
+          <input type="checkbox" role="switch" className="switch" checked={perCall}
+            onChange={(e) => setPerCallApproval(e.target.checked)} />
+          Decide each tool call separately
+        </label>
+        <p className="hint">When an agent asks to run several tools at once, approve or reject each one. Off, one
+          answer covers them all (on this device).</p>
       </section>
       {info.titlerAgent && (
         <section className="section">

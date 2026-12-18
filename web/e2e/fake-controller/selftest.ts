@@ -235,6 +235,25 @@ async function main(): Promise<void> {
   });
   const rejectedResult = rejected.task.artifacts.find((a) => a.parts[0].metadata?.["kagent.dev/a2a/part-type"] === "function_response" && JSON.stringify(a.parts[0].content.case === "data" ? toJson(ValueSchema, a.parts[0].content.value) : null).includes("call is rejected"));
   check(rejected.task.status?.state === TaskState.COMPLETED && rejectedResult, "rejection completes with a rejected tool result");
+  console.log("HITL two calls, one decision each, with a reason");
+  const parkedTwo = await stream(tenant, session.id, "approve both changes");
+  const two = (parkedTwo.task.status?.message?.metadata?.[HITL] as { tools: { id: string; name: string }[] }).tools;
+  check(parkedTwo.task.status?.state === TaskState.INPUT_REQUIRED && two.length === 2 && two[0].id !== two[1].id && two[1].name === "k8s_scale",
+    "a pause can ask for two calls, each with its own id");
+  const answerTwo = (approvals: { id: string; approved: boolean; rejection_reason?: string }[]) => stream(tenant, session.id, "decisions", {
+    taskId: parkedTwo.task.id, metadata: { [HITL]: { type: "tool_approval_response", approvals } },
+  });
+  await expectCode(answerTwo([{ id: two[0].id, approved: true }]), Code.InvalidArgument, "a response that leaves a call undecided is refused");
+  await expectCode(answerTwo([{ id: two[0].id, approved: true }, { id: two[0].id, approved: false }]), Code.InvalidArgument, "a call decided twice is refused");
+  await expectCode(answerTwo([{ id: two[0].id, approved: true, rejection_reason: "no" }, { id: two[1].id, approved: false }]), Code.InvalidArgument,
+    "a reason on an approved call is refused");
+  const mixed = await answerTwo([{ id: two[0].id, approved: true }, { id: two[1].id, approved: false, rejection_reason: "three is too many" }]);
+  const results = mixed.task.artifacts.filter((a) => a.parts[0].metadata?.["kagent.dev/a2a/part-type"] === "function_response")
+    .map((a) => JSON.stringify(a.parts[0].content.case === "data" ? toJson(ValueSchema, a.parts[0].content.value) : null));
+  check(mixed.task.status?.state === TaskState.COMPLETED && mixed.task.id === parkedTwo.task.id &&
+    results.some((r) => r.includes("k8s_delete_pod done")) && results.some((r) => r.includes('k8s_scale\\" call is rejected Reason: three is too many')),
+    "after the refusals the pause still takes a full response: one call runs, the other is rejected with its reason");
+
   const parked3 = await stream(tenant, session.id, "approve it");
   const canceled = await client(A2AService).cancelTask({ tenant, id: parked3.task.id }, alice);
   check(canceled.status?.state === TaskState.CANCELED, "CancelTask on a parked task");

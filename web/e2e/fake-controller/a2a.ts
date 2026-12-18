@@ -204,6 +204,8 @@ function chunks(text: string, count = 6): string[] {
 }
 
 const wantsApproval = (text: string) => /\bapprove\b/i.test(text);
+/** With "approve": the pause asks for two calls at once. */
+const wantsTwoCalls = (text: string) => /\bboth\b/i.test(text);
 const wantsQuestion = (text: string) => /\bask\b/i.test(text);
 /** A call that needs the reader at an MCP server's sign-in link (MCP URL elicitation). With "approve" as well, the
  * link rides on a tool approval (as kagent sends it when it shares a pause with other calls); alone, it is a
@@ -270,6 +272,8 @@ interface Pending {
   tool: string;
   args: Json;
   script: Script;
+  /** The other calls of a tool approval that asks for several at once. */
+  more?: { requestId: string; callId: string; tool: string; args: Json }[];
 }
 const pending = new Map<string, Pending>();
 /** Message ids already refused once (see refusesOnce). */
@@ -411,12 +415,21 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
     out.artifact(artifact([toolResult(callId, tool, { error: `error tool "${tool}" requires confirmation, please approve or reject` })]), false, true);
     await out.pause(DELAY.tool);
     const requestId = `adk-${uuidv4()}`;
-    const text = `Approval is required for tool(s): ${tool}`;
-    pending.set(rec.task.id, { kind: "tool_approval", requestId, callId, tool, args, script });
+    const more: NonNullable<Pending["more"]> = [];
+    if (wantsTwoCalls(prompt)) {
+      const second = { requestId: `adk-${uuidv4()}`, callId: `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`, tool: "k8s_scale", args: { namespace: "default", deployment: "api", replicas: 3 } };
+      out.artifact(artifact([toolCall(second.callId, second.tool, second.args)]), false, true);
+      await out.pause(DELAY.tool);
+      out.artifact(artifact([toolResult(second.callId, second.tool, { error: `error tool "${second.tool}" requires confirmation, please approve or reject` })]), false, true);
+      await out.pause(DELAY.tool);
+      more.push(second);
+    }
+    const text = `Approval is required for tool(s): ${[tool, ...more.map((m) => m.tool)].join(", ")}`;
+    pending.set(rec.task.id, { kind: "tool_approval", requestId, callId, tool, args, script, more });
     // Without the A2A-Extensions header the runtime parks with prose only.
     out.finish(status(TaskState.INPUT_REQUIRED, agentMessage(rec.task, [textPart(text)], hitlActive ? {
       type: "tool_approval_request", hint: text,
-      tools: [{ id: requestId, call_id: callId, name: tool, args }],
+      tools: [{ id: requestId, call_id: callId, name: tool, args }, ...more.map((m) => ({ id: m.requestId, call_id: m.callId, name: m.tool, args: m.args }))],
     } : undefined)));
     return;
   }
@@ -450,6 +463,31 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
   out.finish(status(TaskState.COMPLETED));
 }
 
+interface Approval { id: string; approved: boolean; rejection_reason?: string }
+
+/** What the model reads for a rejected call: the reader's reason follows when one was given (rejectionMessage in
+ * go/adk/pkg/agent/agent.go). */
+function rejectionMessage(tool: string, decision: Approval | undefined): string {
+  const reason = (decision?.rejection_reason ?? "").trim();
+  return `error tool "${tool}" call is rejected` + (reason ? ` Reason: ${reason}` : "");
+}
+
+/** A tool approval response decides every requested call exactly once, with a reason only on a rejection
+ * (ParseToolApprovalResponse and ValidateToolApprovalResponse in go/api/a2a/hitl.go). The task stays parked. */
+function validateApprovals(wait: Pending, payload: Json): void {
+  const refuse = (text: string) => new ConnectError(text, Code.InvalidArgument);
+  const approvals = payload.approvals as unknown;
+  if (!Array.isArray(approvals) || approvals.length === 0) throw refuse("at least one tool approval decision is required");
+  const want = new Set([wait.requestId, ...(wait.more ?? []).map((m) => m.requestId)]);
+  if (approvals.length !== want.size) throw refuse("tool approval response must decide every requested tool");
+  for (const entry of approvals as Partial<Approval>[]) {
+    if (typeof entry?.id !== "string" || entry.id === "") throw refuse("tool approval decision ID is required");
+    if (!want.has(entry.id)) throw refuse(`tool approval response contains unknown or duplicate ID "${entry.id}"`);
+    if (entry.approved === true && entry.rejection_reason) throw refuse(`approved tool "${entry.id}" cannot have a rejection reason`);
+    want.delete(entry.id);
+  }
+}
+
 /** Runs the agent side of a resumed HITL turn. */
 async function runResume(out: Emitter, decision: Message, wait: Pending, payload: Json): Promise<void> {
   // The executor re-emits the decision as a WORKING status message (executor.go).
@@ -469,15 +507,27 @@ async function runResume(out: Emitter, decision: Message, wait: Pending, payload
       await out.pause(DELAY.tool);
       await out.stream("Okay, without signing in I cannot list the repositories.");
     }
+  } else if (wait.kind === "tool_approval" && wait.more?.length) {
+    // Several calls: each runs or is refused by its own decision.
+    const approvals = (payload.approvals as Approval[] | undefined) ?? [];
+    const done: string[] = [];
+    for (const call of [wait, ...wait.more]) {
+      const decision = approvals.find((a) => a.id === call.requestId);
+      const result = decision?.approved === true ? { result: `${call.tool} done` } : { error: rejectionMessage(call.tool, decision) };
+      out.artifact(artifact([toolResult(call.callId, call.tool, result)]), false, true);
+      await out.pause(DELAY.tool);
+      done.push(`${call.tool} ${decision?.approved === true ? "ran" : "was skipped"}`);
+    }
+    await out.stream(`Done: ${done.join(", ")}.`);
   } else if (wait.kind === "tool_approval") {
-    const approvals = (payload.approvals as { id: string; approved: boolean }[] | undefined) ?? [];
+    const approvals = (payload.approvals as Approval[] | undefined) ?? [];
     const approved = approvals.find((a) => a.id === wait.requestId)?.approved === true;
     if (approved) {
       out.artifact(artifact([toolResult(wait.callId, wait.tool, { result: `pod "${String(wait.args.name)}" deleted` })]), false, true);
       await out.pause(DELAY.tool);
       await out.stream(`Deleted pod ${String(wait.args.name)} in ${String(wait.args.namespace)}. Its ReplicaSet has already scheduled a replacement, which is Running and Ready.`);
     } else {
-      out.artifact(artifact([toolResult(wait.callId, wait.tool, { error: `error tool "${wait.tool}" call is rejected` })]), false, true);
+      out.artifact(artifact([toolResult(wait.callId, wait.tool, { error: rejectionMessage(wait.tool, approvals.find((a) => a.id === wait.requestId)) })]), false, true);
       await out.pause(DELAY.tool);
       await out.stream(`Okay, I skipped deleting ${String(wait.args.name)}. Nothing was changed.`);
     }
@@ -633,6 +683,7 @@ function prepareSend(tenant: string, message: Message | undefined, user: string,
     const payload = hitlPayload(user_);
     if (!payload) throw new ConnectError("a HITL response declaring the extension is required to resume this task", Code.InvalidArgument);
     if (wait.kind === "tool_approval" && payload.type !== "tool_approval_response") throw new ConnectError("expected a tool_approval_response", Code.InvalidArgument);
+    if (wait.kind === "tool_approval") validateApprovals(wait, payload);
     if (wait.kind === "ask_user" && (payload.type !== "ask_user_response" || payload.id !== wait.requestId)) {
       throw new ConnectError("ask_user_response does not answer the pending request", Code.InvalidArgument);
     }

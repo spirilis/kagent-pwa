@@ -323,6 +323,7 @@ select.input { appearance: auto; }
 .tool pre, pre.data { margin: 0; padding: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; max-height: 40vh; overflow: auto; }
 .hitl-record { font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 .hitl-record svg { vertical-align: -3px; }
+.hitl-reason { margin: 2px 0 0 22px; color: var(--text-2); overflow-wrap: anywhere; white-space: pre-wrap; }
 .file { font-size: 13px; }
 .typing { align-self: flex-start; display: flex; gap: 5px; padding: 12px 14px; border: 2px solid var(--edge); border-radius: 14px; background: var(--surface); }
 .typing span { width: 7px; height: 7px; border-radius: 50%; background: var(--primary-text); animation: typing 1s infinite ease-in-out; }
@@ -334,6 +335,14 @@ select.input { appearance: auto; }
 .question p { margin: 0; }
 .question .eyebrow { color: var(--accent-text); }
 .question .tool { background: var(--surface); }
+/* Several calls in one pause: each with its own Approve / Reject (pages/chats/ChatPage.tsx, ToolApproval). */
+.ask-call { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1.5px solid var(--rule); }
+.ask-call .chip { min-height: 40px; }
+.chip-no[aria-pressed='true'] { background: var(--danger-fill); border-color: var(--danger-fill); color: var(--on-danger); }
+.ask-reason { min-height: 64px; }
+.ask-send { align-items: center; padding-top: 10px; border-top: 1.5px solid var(--rule); }
+.ask-send .hint { margin: 0; }
+.row-flag { align-self: flex-start; }
 /* An MCP server's link (sign-in): the host may be long and unbroken, and must wrap on a phone. */
 .signin { display: flex; flex-direction: column; gap: 8px; }
 .signin-message { overflow-wrap: anywhere; }

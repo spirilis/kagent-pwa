@@ -14,7 +14,7 @@ import { isReady, relTime, type AgentCR } from '../../kagentApi'
 import { rpc } from '../../rpc'
 import { useSchedules } from '../schedules/schedules'
 import { listAgents } from '../tools/tools'
-import { DeleteChatItem, useRecentChats } from './sessions'
+import { DeleteChatItem, WaitingFlag, useRecentChats } from './sessions'
 import { useBackfillTitles, useHiddenAgent } from './titler'
 
 /** The agents in the app's namespace, without the titler agent unless Me shows it (or `all` asks for it). */
@@ -53,6 +53,7 @@ export function AgentsPage() {
                   <Link className="row" to={`/chats/${ref?.namespace}/${ref?.name}/${s.id}?from=recent`} draggable={false}>
                     <div className="row-body">
                       <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
+                      <WaitingFlag chat={s} />
                       <span className="row-meta one-line">{ref?.name} · {relTime(new Date(s.lastActive))}</span>
                     </div>
                   </Link>

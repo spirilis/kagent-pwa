@@ -1000,3 +1000,29 @@ Deployed 0.1.35 on linode with `upgr.sh 0.1.35` (rev 38): pod on `kagent-pwa:0.1
 - [x] Smoke: back from a scrolled chat, on a short screen, opens Chats at the top.
 
 Deployed 0.1.36 on linode with `upgr.sh 0.1.36` (rev 39): pod on `kagent-pwa:0.1.36`, ready, `/healthz` and `/ui/` 200.
+
+## Tool approvals: per call, a reason, and a mark on waiting chats (2026-12-17), 0.1.37
+Asked: decide each tool call of a pause separately (with a switch on Me to turn that off), write a reason when
+rejecting (a button opens the field), and mark the chats that wait for the reader. Nothing vendored changes: kagent's
+`answerToolApproval` already takes one decision per call with `rejectionReason`.
+
+- [x] Approval card: one call keeps Approve / Reject; several calls each get Approve / Reject and one Send (kagent
+  refuses a response that leaves a call out). "Add a reason" opens a field; the reason goes with rejected calls only
+  (kagent refuses one on an approved call). The transcript record shows it.
+- [x] Me: "Decide each tool call separately", on by default, on this device.
+- [x] Chat rows (Recent and an agent's chats): "Waiting for you" when the chat's newest task is input-required or
+  auth-required, read from the ListTasks pages the lists already fetch. The chat page keeps the cached lists in step.
+- [x] Fake controller: a two-call pause; a response must decide every call once and give no reason for an approval;
+  the rejected call's result carries the reason. Selftest and smoke checks.
+- [x] `Chart.yaml` 0.1.37, README.
+
+**Review (0.1.37).** The approval card takes one decision per call when a pause asks for several, with Approve all /
+Reject all to fill them in and Submit decisions to send; with one call, or the Me switch off, it is Approve / Reject as
+before. Add a reason opens a field (up to 1000 characters; kagent sets no limit) whose trimmed text goes with rejected
+calls only and shows under the call in the transcript, also after a reload. Chat rows show "Waiting for you" from the
+state of the chat's newest task, read from the ListTasks pages the lists already fetched (no new requests); the chat
+page updates the cached lists as a question arrives or is answered. The first smoke run caught that the card's end
+slid under the composer when a reason field opened: the card now tells the page it grew.
+Found and not fixed (upstream): kagent's scheduler sends its prompt without the HITL extension, so a scheduled run that
+needs approval pauses with prose only and no decision ids. It can be marked but not approved, only given up on.
+Checks: `make test vet`, tsc, the fake selftest (90 checks, 5 new), the smoke (315 PASS, 0 FAIL, 17 new), helm lint.

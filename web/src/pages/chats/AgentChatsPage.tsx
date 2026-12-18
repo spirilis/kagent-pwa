@@ -15,7 +15,7 @@ import { rpc } from '../../rpc'
 import { useAgent } from '../tools/tools'
 import { AgentDetails } from './AgentDetails'
 import { agentDescription, useAgents } from './AgentsPage'
-import { DeleteChatItem, useAgentSessions } from './sessions'
+import { DeleteChatItem, WaitingFlag, useAgentSessions } from './sessions'
 import { useBackfillTitles } from './titler'
 
 export function AgentChatsPage() {
@@ -62,6 +62,7 @@ export function AgentChatsPage() {
                 {s.state === RuntimeState.FAILED && <StatusDot tone="bad" label="Failed" />}
                 <div className="row-body">
                   <span className="row-name one-line">{s.name || 'Untitled chat'}</span>
+                  <WaitingFlag chat={s} />
                   <span className="row-meta">{relTime(new Date(s.lastActive))}</span>
                 </div>
               </Link>

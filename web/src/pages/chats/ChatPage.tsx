@@ -15,7 +15,7 @@ import { useShell } from '../../components/Layout'
 import { reducedMotion, useSwipe } from '../../components/useSwipe'
 import { isApiError, TURN_ACTIVE } from '../../kagent/ApiError'
 import { useConversation } from '../../kagent/hooks/useConversation'
-import type { HitlURLElicitation, PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
+import type { HitlTool, HitlURLElicitation, PendingRequest, ToolApprovalDecision } from '../../kagent/conversation/hitl'
 import type { ConversationMessage, ConversationPart } from '../../kagent/conversation/types'
 import { randomId } from '../../kagent/randomId'
 import { useDictation, withSpoken } from '../../kagent/useDictation'
@@ -24,6 +24,7 @@ import { SessionService, type Session } from '../../gen/kagent/api/v1/sessions_p
 import { RuntimeOperation } from '../../gen/kagent/api/v1/runtime_pb'
 import { rpc } from '../../rpc'
 import { useExecutions } from '../schedules/schedules'
+import { REASON_MAX, usePerCallApproval } from './approvals'
 import { useAgentSessions, useRecentChats, type Chat } from './sessions'
 import { useTitler } from './titler'
 import { elapsed, layoutTranscript, SHOW_ELAPSED_MS, tally, type ToolCall } from './toolActivity'
@@ -159,6 +160,10 @@ function ChatView() {
   // where they put it until they scroll back to the bottom (or send a message), and a ↓ button over the composer
   // says more has arrived below.
   const { following, behind, setBehind, jump } = useFollowBottom(end)
+  // The question card grows as the reader works in it (a reason field opens): its end stays clear of the composer.
+  const keepEnd = useCallback(() => {
+    if (following.current) end.current?.scrollIntoView({ block: 'end' })
+  }, [following])
   const last = conv.messages.at(-1)
   const lastLen = last ? JSON.stringify(last.parts).length : 0
   const lastRole = last?.role
@@ -223,6 +228,15 @@ function ChatView() {
   const backoff = useRef(0)
   const flushing = useRef(false)
   const question = !!conv.pendingQuestion
+  // The chat lists mark a chat that waits for the reader: keep the cached ones in step as a question arrives or
+  // is answered here, so going back does not show the old mark until the lists are read again. Not before a
+  // question has been seen: none yet may only mean the transcript has not loaded.
+  const askedBefore = useRef(false)
+  useEffect(() => {
+    if (!question && !askedBefore.current) return
+    askedBefore.current = true
+    qc.setQueriesData<Chat[]>({ queryKey: ['sessions'] }, (old) => old?.map((c) => (c.id === session && c.waiting !== question ? { ...c, waiting: question } : c)))
+  }, [question, qc, session])
   const working = busy || conv.turnPhase === 'sending' || conv.turnPhase === 'working'
   const failed = conv.turnPhase === 'failed'
   if (!failed && refusedHead !== null) setRefusedHead(null)
@@ -380,7 +394,7 @@ function ChatView() {
             <button type="button" className="link-btn" onClick={retry}>{retryDismisses ? 'Dismiss' : 'Retry'}</button>
           </div>
         )}
-        {conv.pendingQuestion && <Question q={conv.pendingQuestion} conv={conv} />}
+        {conv.pendingQuestion && <Question q={conv.pendingQuestion} conv={conv} onGrow={keepEnd} />}
         {queue.items.length > 0 && (
           <section className="queued" aria-label="Queued messages">
             {queue.items.map((q) => (
@@ -440,7 +454,12 @@ function Part({ p, agent }: { p: ConversationPart; agent: boolean }) {
         <div className="hitl-record">
           {p.approval.tools.map((t) => {
             const d = p.approval.decisions.find((x) => x.id === t.id)
-            return <div key={t.id}>{d?.approved ? <Check /> : <Cross />} {t.name} {d?.approved ? 'approved' : 'rejected'}</div>
+            return (
+              <div key={t.id}>
+                {d?.approved ? <Check /> : <Cross />} {t.name} {d?.approved ? 'approved' : 'rejected'}
+                {!d?.approved && d?.rejectionReason && <div className="hitl-reason">Reason: {d.rejectionReason}</div>}
+              </div>
+            )
           })}
         </div>
       )
@@ -517,7 +536,7 @@ function ToolActivity({ calls, live, waiting }: { calls: ToolCall[]; live: boole
 
 type Conv = ReturnType<typeof useConversation>
 
-function Question({ q, conv }: { q: PendingRequest; conv: Conv }) {
+function Question({ q, conv, onGrow }: { q: PendingRequest; conv: Conv; onGrow: () => void }) {
   const { toast } = useShell()
   const [busy, setBusy] = useState(false)
   const act = (fn: () => Promise<void>) => {
@@ -525,33 +544,9 @@ function Question({ q, conv }: { q: PendingRequest; conv: Conv }) {
     fn().catch((e) => toast(errorText(e))).finally(() => setBusy(false))
   }
   if (q.kind === 'tool_approval') {
-    const all = (approved: boolean): ToolApprovalDecision[] => q.tools.map((t) => ({ id: t.id, approved }))
-    return (
-      <section className="question" aria-label="Approval needed">
-        <p className="eyebrow">Approval needed{q.askedBy ? ` · ${q.askedBy}` : ''}</p>
-        {q.hint && <p>{q.hint}</p>}
-        {q.tools.map((t) => (
-          <details key={t.id} className="tool" open={q.tools.length === 1}>
-            <summary><span className="tape tape-o">run?</span> {t.name}</summary>
-            <pre>{JSON.stringify(t.args, null, 2)}</pre>
-          </details>
-        ))}
-        {q.tools.map((t) => t.urlElicitation && (
-          <div key={t.id} className="signin">
-            <p>{t.urlElicitation.server || 'An MCP server'} asks you to open a link for {t.name}; approve once you have finished there.</p>
-            <SignInLink e={t.urlElicitation} />
-          </div>
-        ))}
-        <div className="row-actions">
-          <button type="button" className="btn btn-ink" disabled={busy} onClick={() => act(() => conv.answerToolApproval(all(true)))}>
-            <Check /> Approve
-          </button>
-          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => act(() => conv.answerToolApproval(all(false)))}>
-            <Cross /> Reject
-          </button>
-        </div>
-      </section>
-    )
+    // A new pause (another task, or other calls) starts with nothing chosen and no reason typed.
+    return <ToolApproval key={`${q.taskId} ${q.tools.map((t) => t.id).join(' ')}`} q={q} busy={busy} onGrow={onGrow}
+      onAnswer={(d) => act(() => conv.answerToolApproval(d))} />
   }
   if (q.kind === 'ask_user') return <AskUser q={q} busy={busy} onAnswer={(a) => act(() => conv.answerQuestion(a))} />
   if (q.kind === 'url_elicitation') {
@@ -577,6 +572,119 @@ function Question({ q, conv }: { q: PendingRequest; conv: Conv }) {
       <p>The agent is waiting for a reply. Answer below, or</p>
       <button type="button" className="btn" disabled={busy} onClick={() => act(conv.dismissQuestion)}>Give up on it</button>
     </section>
+  )
+}
+
+type ApprovalAsk = Extract<PendingRequest, { kind: 'tool_approval' }>
+
+/** A decision with its reason, if it is a rejection and one was typed: kagent refuses a reason on an approval. */
+const decide = (id: string, approved: boolean, reason = ''): ToolApprovalDecision =>
+  ({ id, approved, ...(!approved && reason.trim() ? { rejectionReason: reason.trim() } : {}) })
+
+/** The calls an agent wants to run. One call, or several with "Decide each tool call separately" off on Me: one
+ * Approve / Reject for all of it. Several otherwise: a choice per call, then Submit (kagent takes one response that
+ * decides every call). "Add a reason" opens a field whose text goes to the agent with a rejection. */
+function ToolApproval({ q, busy, onAnswer, onGrow }: {
+  q: ApprovalAsk; busy: boolean; onAnswer: (d: ToolApprovalDecision[]) => void; onGrow: () => void
+}) {
+  const perCall = usePerCallApproval()
+  const [choice, setChoice] = useState<Record<string, boolean>>({})
+  const [reasons, setReasons] = useState<Record<string, string>>({})
+  // A decision adds a row of controls and a reason adds a field: tell the page the card is taller.
+  const rejected = Object.values(choice).filter((approved) => !approved).length
+  const fields = Object.keys(reasons).length
+  useLayoutEffect(onGrow, [rejected, fields, onGrow])
+  const head = (
+    <>
+      <p className="eyebrow">Approval needed{q.askedBy ? ` · ${q.askedBy}` : ''}</p>
+      {q.hint && <p>{q.hint}</p>}
+    </>
+  )
+  if (!perCall || q.tools.length < 2) {
+    const reason = reasons['']
+    return (
+      <section className="question" aria-label="Approval needed">
+        {head}
+        {q.tools.map((t) => <CallDetails key={t.id} t={t} open={q.tools.length === 1} />)}
+        {q.tools.map((t) => <CallSignIn key={t.id} t={t} />)}
+        {reason !== undefined && <ReasonField label="Reason for rejecting" value={reason} onChange={(v) => setReasons({ '': v })} />}
+        <div className="row-actions">
+          <button type="button" className="btn btn-ink" disabled={busy} onClick={() => onAnswer(q.tools.map((t) => decide(t.id, true)))}>
+            <Check /> Approve
+          </button>
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => onAnswer(q.tools.map((t) => decide(t.id, false, reason)))}>
+            <Cross /> Reject
+          </button>
+          {reason === undefined && <button type="button" className="btn" disabled={busy} onClick={() => setReasons({ '': '' })}>Add a reason</button>}
+        </div>
+      </section>
+    )
+  }
+  const left = q.tools.filter((t) => choice[t.id] === undefined).length
+  const setAll = (approved: boolean) => setChoice(Object.fromEntries(q.tools.map((t) => [t.id, approved])))
+  return (
+    <section className="question" aria-label="Approval needed">
+      {head}
+      <div className="row-actions">
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAll(true)}>Approve all</button>
+        <button type="button" className="btn btn-sm" disabled={busy} onClick={() => setAll(false)}>Reject all</button>
+      </div>
+      {q.tools.map((t) => {
+        const picked = choice[t.id]
+        const reason = reasons[t.id]
+        return (
+          <div key={t.id} className="ask-call" role="group" aria-label={t.name}>
+            <CallDetails t={t} open={false} />
+            <CallSignIn t={t} />
+            <div className="row-actions">
+              <button type="button" className="chip" aria-pressed={picked === true} disabled={busy}
+                onClick={() => setChoice((c) => ({ ...c, [t.id]: true }))}>Approve</button>
+              <button type="button" className="chip chip-no" aria-pressed={picked === false} disabled={busy}
+                onClick={() => setChoice((c) => ({ ...c, [t.id]: false }))}>Reject</button>
+              {picked === false && reason === undefined && (
+                <button type="button" className="chip" disabled={busy} onClick={() => setReasons((r) => ({ ...r, [t.id]: '' }))}>Add a reason</button>
+              )}
+            </div>
+            {picked === false && reason !== undefined && (
+              <ReasonField label={`Reason for rejecting ${t.name}`} value={reason} onChange={(v) => setReasons((r) => ({ ...r, [t.id]: v }))} />
+            )}
+          </div>
+        )
+      })}
+      <div className="row-actions ask-send">
+        <button type="button" className="btn btn-ink" disabled={busy || left > 0}
+          onClick={() => onAnswer(q.tools.map((t) => decide(t.id, choice[t.id], reasons[t.id])))}>
+          <Send /> Submit decisions
+        </button>
+        {left > 0 && <span className="hint" role="status">{left} of {q.tools.length} left to decide</span>}
+      </div>
+    </section>
+  )
+}
+
+function CallDetails({ t, open }: { t: HitlTool; open: boolean }) {
+  return (
+    <details className="tool" open={open}>
+      <summary><span className="tape tape-o">run?</span> {t.name}</summary>
+      <pre>{JSON.stringify(t.args, null, 2)}</pre>
+    </details>
+  )
+}
+
+function CallSignIn({ t }: { t: HitlTool }) {
+  return t.urlElicitation ? (
+    <div className="signin">
+      <p>{t.urlElicitation.server || 'An MCP server'} asks you to open a link for {t.name}; approve once you have finished there.</p>
+      <SignInLink e={t.urlElicitation} />
+    </div>
+  ) : null
+}
+
+/** Why a call is rejected, in the reader's words: the agent reads it with the refusal. Opens focused. */
+function ReasonField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  return (
+    <textarea className="input textarea ask-reason" aria-label={label} placeholder="Why not? The agent reads this." rows={2}
+      maxLength={REASON_MAX} autoFocus value={value} onChange={(e) => onChange(e.target.value)} />
   )
 }
 
