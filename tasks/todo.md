@@ -1112,3 +1112,7 @@ save. A stored message that kagent already has (accepted as the page went away) 
 again: the smoke holds the request before it reaches kagent, so that case is untested; kagent answers a resend
 under the same id with the old turn either way. The reload step was not run against the old queue code: there a
 message sent directly was never in storage, so the step's first reading would be empty.
+
+Deployed 0.1.38 on linode with `upgr.sh 0.1.38` (rev 41): pod on `kagent-pwa:0.1.38`, 1/1 ready, no restarts,
+titler lease held, `/healthz` and `/ui/` 200. None of the fixes has been tried against real kagent there yet: the
+checks ran against the fake controller.
