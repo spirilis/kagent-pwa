@@ -368,20 +368,48 @@ export function secretWrite(d: PolicyDraft, existing: EgressPolicyCR | undefined
 }
 
 /**
+ * The Secret writes around the update of an existing policy. `first`, before the update, holds every key the
+ * new rules use and keeps what else is stored (`stored`: the Secret's keys now). `after`, once the update has
+ * succeeded, is the list without those others, or null when there are none. Removed before the update, a key
+ * was gone while the policy in the cluster still pointed at it if the update then failed; and a key another
+ * editor had just added was lost to a save that then failed on that very conflict.
+ * The Secret holds at most LIMITS.typedValues keys: when both sets do not fit, the old keys go first.
+ */
+export function secretSteps(keys: string[], stored: string[]): { first: string[]; after: string[] | null } {
+  const others = stored.filter((k) => !keys.includes(k))
+  return others.length === 0 || keys.length + others.length > LIMITS.typedValues ? { first: keys, after: null } : { first: [...keys, ...others], after: keys }
+}
+
+/**
  * Saves the policy and the values typed into its "Enter value" rules. The Secret is owned by the policy, so
- * the policy must exist first: a new policy is created and then its Secret written; an existing one gets its
- * Secret first, so the updated rules never point at a key that is not there yet. `appNs` is the namespace the
- * server keeps typed-in values in (see secretWrite).
+ * the policy must exist first: a new policy is created and then its Secret written. An existing one gets its
+ * Secret first, so the updated rules never point at a key that is not there yet, and the keys they no longer
+ * use are removed after the update (see secretSteps). `appNs` is the namespace the server keeps typed-in
+ * values in (see secretWrite).
  */
 export async function savePolicy(d: PolicyDraft, appNs: string, existing?: EgressPolicyCR): Promise<SaveResult> {
   const res = resourceFromDraft(d, existing)
   const ref = { namespace: res.metadata.namespace ?? '', name: res.metadata.name }
   const body = { ref, resource: wrap('EgressPolicy', res) }
   const secret = secretWrite(d, existing, appNs)
-  const writeSecret = () => api.putEgressSecret(ref.name, ref.namespace, secret!.keys, secret!.values)
+  const put = (keys: string[], values: Record<string, string>) => api.putEgressSecret(ref.name, ref.namespace, keys, values)
+  const writeSecret = () => put(secret!.keys, secret!.values)
   if (existing) {
-    if (secret) await writeSecret()
+    let after: string[] | null = null
+    if (secret) {
+      const steps = secretSteps(secret.keys, (await api.egressSecret(ref.name, ref.namespace)).keys ?? [])
+      await put(steps.first, secret.values)
+      after = steps.after
+    }
     await svc().updateEgressPolicy(body)
+    if (after) {
+      // The policy is saved either way. Tried twice: nothing writes this Secret again once no rule uses it.
+      try {
+        await put(after, {}).catch(() => put(after, {}))
+      } catch (secretError) {
+        return { ...ref, secretError }
+      }
+    }
     return ref
   }
   await svc().createEgressPolicy(body)
@@ -436,7 +464,7 @@ export const hasTypedValues = (d: PolicyDraft) => d.destinations.some((x) => x.r
 /**
  * After a save: typed values are gone from the form and each typed-in rule remembers its stored key. A rule
  * that is no longer typed-in forgets its key: the save removed it from the Secret, or handed it to another
- * rule, whose value it would read if it were switched back.
+ * rule, whose value it would read if it were switched back. It forgets a value typed before the switch too.
  */
 export function afterSave(d: PolicyDraft): PolicyDraft {
   const keys = manualKeys(d)
@@ -444,7 +472,10 @@ export function afterSave(d: PolicyDraft): PolicyDraft {
     ...d,
     destinations: d.destinations.map((x) => ({
       ...x,
-      rules: x.rules.map((r) => (r.credential === 'manual' ? { ...r, value: '', storedKey: keys.get(r.id) ?? r.storedKey } : r.storedKey ? { ...r, storedKey: '' } : r)),
+      rules: x.rules.map((r) => (r.credential === 'manual' ? { ...r, value: '', storedKey: keys.get(r.id) ?? r.storedKey }
+        // Another kind of rule keeps neither: a value typed before the switch was not saved, and would be if the
+        // rule were switched back and saved again.
+        : r.storedKey || r.value ? { ...r, storedKey: '', value: '' } : r)),
     })),
   }
 }

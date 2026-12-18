@@ -641,7 +641,64 @@ try {
   await p.locator('.bubble-agent').getByText('Done taking my time with "Second look').waitFor({ timeout: 15000 })
   await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
   check(true, 'shown again, the page follows the running turn to its answer')
+
+  // A question answered in the other tab while this page slept, and the next one asked: shown again, the page
+  // has the new question with nothing picked (the card kept the old question's picks, and a longer question
+  // broke it).
+  {
+    const asks = p.getByRole('region', { name: 'The agent asks' })
+    const picked = (n) => p.waitForFunction((want) => document.querySelectorAll('.question .chip[aria-pressed="true"]').length === want, n, { timeout: 3000 }).then(() => true, () => false)
+    await msg.fill('Please ask which namespace')
+    await p.getByRole('button', { name: 'Send' }).click()
+    await asks.waitFor({ timeout: 15000 })
+    await asks.getByRole('button', { name: 'platform', exact: true }).click()
+    check(await picked(1), 'a choice picked in a question shows as picked')
+    await setVisibility('hidden')
+    await p2.reload()
+    const asks2 = p2.getByRole('region', { name: 'The agent asks' })
+    await asks2.waitFor({ timeout: 15000 })
+    await asks2.getByRole('button', { name: 'default', exact: true }).click()
+    await asks2.getByRole('button', { name: 'Answer', exact: true }).click()
+    await p2.locator('.bubble-agent').getByText('Looking at default').waitFor({ timeout: 15000 })
+    await p2.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+    await msg2.fill('Now ask me again')
+    await p2.getByRole('button', { name: 'Send' }).click()
+    await p2.locator('.bubble-user').getByText('Now ask me again').waitFor({ timeout: 5000 })
+    await asks2.waitFor({ timeout: 15000 })
+    await setVisibility('visible')
+    await p.locator('.bubble-user').getByText('Now ask me again').waitFor({ timeout: 10000 })
+    const fresh = await picked(0)
+    const cards = await asks.count()
+    check(fresh && cards === 1, 'a question answered in another tab and followed by a new one: shown again, the page has the new one with nothing picked',
+      () => `the old pick ${fresh ? 'is gone' : 'is still there'}, ${cards} question cards`)
+    await asks.getByRole('button', { name: 'kagent', exact: true }).click()
+    await asks.getByRole('button', { name: 'Answer', exact: true }).click()
+    await p.locator('.bubble-agent').getByText('Looking at kagent').waitFor({ timeout: 15000 })
+    await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  }
   await p2.close()
+
+  // A message on its way when the page goes away (a reload, a closed app): the send is held up before it
+  // reaches kagent, and the page reloads. The message is still in this browser and goes, once, when the chat
+  // is open again. (It was taken out of storage as the send began, and lost.)
+  {
+    let held = true
+    const holdSend = async (route) => { if (!held) await route.continue() }
+    await p.route('**/SendStreamingMessage', holdSend)
+    await msg.fill('Sent as the page went away')
+    await p.getByRole('button', { name: 'Send' }).click()
+    await p.locator('.bubble-user').getByText('Sent as the page went away').waitFor({ timeout: 5000 })
+    await p.waitForTimeout(300)
+    const kept = await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kagent-pwa.queue.')).map((k) => localStorage.getItem(k)).join())
+    held = false
+    await p.reload()
+    await p.locator('.bubble-agent').getByText('Sent as the page went away').waitFor({ timeout: 20000 })
+    await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+    await p.unroute('**/SendStreamingMessage', holdSend)
+    const left = await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('kagent-pwa.queue.')).length)
+    check(kept.includes('Sent as the page went away') && await userBubbles('Sent as the page went away') === 1 && await queued.count() === 0 && left === 0,
+      'a message on its way when the page reloads is kept in this browser, and sent once when the chat opens again', () => `kept [${kept}], left in storage ${left}`)
+  }
 
   // A send that fails before kagent accepts it: the error shows, the message is back in the queue (held, not in
   // the transcript), and Retry sends it from there, once.
@@ -1453,9 +1510,21 @@ try {
   // Editing. An agent from its ⋮: no name to change, the harness shown but fixed, the rest kept.
   const stored = async (kind, n) => (await kubeGet(`/fake/${kind}/kagent/${n}`))
   await tab(p, 'Chats')
+  // On a short screen, with the list scrolled: the form opens at its top, with the tab bar (its address has the
+  // shape of a chat's, and it was treated as one).
+  await p.setViewportSize({ width: 412, height: 420 })
+  await p.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await agentList.getByRole('button', { name: 'Actions for github-api', exact: true }).click()
+  const agentsY = await p.evaluate(() => Math.round(window.scrollY))
   await agentList.getByRole('link', { name: 'Edit github-api', exact: true }).click()
   await p.getByRole('heading', { name: 'Edit github-api' }).waitFor()
+  await p.waitForTimeout(300)
+  {
+    const formY = await p.evaluate(() => Math.round(window.scrollY))
+    check(agentsY > 0 && formY === 0, `an agent's edit page opens at its top (the list was at ${agentsY}, the form is at ${formY})`)
+    check(await p.locator('.bottombar').isVisible(), "an agent's edit page keeps the tab bar")
+  }
+  await p.setViewportSize({ width: 412, height: 891 })
   await p.waitForFunction(() => document.querySelector('#agent-template')?.value === 'smoke-template', null, { timeout: 5000 })
   check(await p.getByLabel('Name', { exact: true }).count() === 0 && await p.getByLabel('Harness').inputValue() === 'k8s-agent'
     && await p.getByLabel('Harness').getAttribute('readonly') !== null && await p.getByRole('button', { name: '+ New policy' }).count() === 0,

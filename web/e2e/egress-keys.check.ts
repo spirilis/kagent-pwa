@@ -1,7 +1,7 @@
 // The Secret keys of typed-in egress credentials, over several rules and destinations, and credential providers:
 // npm run egress:check (also part of `make test`). Exits non-zero on a failure.
 import {
-  afterSave, manualKeys, newPolicyRequest, reloadedDraft, secretWrite, specFromDraft, draftFromPolicy, draftIssues, emptyRule, LIMITS,
+  afterSave, manualKeys, newPolicyRequest, reloadedDraft, savePolicy, secretSteps, secretWrite, specFromDraft, draftFromPolicy, draftIssues, emptyRule, LIMITS,
   type PolicyDraft, type RuleDraft,
 } from '../src/pages/egress/egress'
 let fails = 0
@@ -117,6 +117,27 @@ ok(said(() => secretWrite(theirsTyped, theirs, 'kagent')).includes('only for pol
   ok(Object.values(draftIssues(back, false).rules).flat().includes('Enter the value.'), 'and is asked for its value')
 }
 
+// An existing policy: the keys its new rules drop stay in the Secret until the policy update has succeeded.
+{
+  const s = (keys: string[], stored: string[]) => JSON.stringify(secretSteps(keys, stored))
+  ok(s(['a', 'b'], ['a', 'old']) === '{"first":["a","b","old"],"after":["a","b"]}', `a dropped key is kept by the write before the update and removed by one after it: ${s(['a', 'b'], ['a', 'old'])}`)
+  ok(s([], ['old']) === '{"first":["old"],"after":[]}', 'also when no typed-in rule is left')
+  ok(s(['a', 'b'], ['a']) === '{"first":["a","b"],"after":null}' && s(['a'], []) === '{"first":["a"],"after":null}', 'nothing dropped: one write, as before')
+  const many = Array.from({ length: LIMITS.typedValues }, (_, i) => `k${i}`)
+  ok(secretSteps(many, ['old']).after === null && secretSteps(many, ['old']).first.length === LIMITS.typedValues && secretSteps(many.slice(1), ['old']).after !== null,
+    'more keys than a Secret may hold: the old ones go first, as before')
+}
+
+// A value typed into a rule that was then switched to another kind is not written, and a save takes it off the
+// form: left there, switching the rule back later would send it.
+{
+  const switched = rule('Authorization', { value: 'typed-then-switched', credential: 'secret', secretName: 's', secretKey: 'k' })
+  const d2 = draft([['https://api.x.com', [switched]]])
+  ok(secretWrite(d2, undefined, 'kagent') === null && !JSON.stringify(specFromDraft(d2)).includes('typed-then-switched'), 'a value left on a rule of another kind is in neither the Secret write nor the spec')
+  const kept = afterSave(d2).destinations[0].rules[0]
+  ok(kept.value === '' && kept.credential === 'secret' && kept.secretName === 's', `and the save clears it from the form: ${JSON.stringify(kept.value)}`)
+}
+
 // A newer copy of the policy replaces the form only while nothing in it is unsaved; a value typed over a stored
 // one leaves the spec as it was, and still counts.
 {
@@ -143,4 +164,42 @@ ok(LIMITS.typedPolicyName === 239, `a policy with typed-in values has a name of 
 const named = (n: number, rules: RuleDraft[]) => draftIssues({ ...draft([['https://a.example', rules]]), name: 'a'.repeat(n) }, false).policy.join(' ')
 ok(named(239, [rule('Authorization')]) === '' && named(240, [rule('Authorization')]).includes('at most 239'), 'the 240th character is refused with a typed-in value')
 ok(named(250, [rule('X-Key', { credential: 'secret', value: '', secretName: 's', secretKey: 'k' })]) === '', 'and allowed without one')
+
+// The save of an existing policy, with the server stood in for: the Secret's keys are read, the write before the
+// policy update keeps the key the new rules drop, and only an update that succeeded is followed by its removal.
+{
+  Object.assign(globalThis, { window: globalThis, localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} } })
+  const OLD = 'api.x.com.authorization'
+  const start = draftFromPolicy(cr('kagent', [manualRef(OLD, 'Authorization')]))
+  // The stored rule goes; a new one, with another header, is typed in.
+  const edited: PolicyDraft = { ...start, destinations: [{ ...start.destinations[0], rules: [rule('X-New')] }] }
+  const NEW = manualKeys(edited).get(edited.destinations[0].rules[0].id)!
+  const run = async (updateWorks: boolean) => {
+    const calls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input), method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (url.includes('/api/v1/egress-secrets/')) {
+        if (method === 'GET') {
+          calls.push('GET')
+          return new Response(JSON.stringify({ name: 'p-userui-manual', namespace: 'kagent', exists: true, keys: [OLD] }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        const body = JSON.parse(String(init?.body)) as { keys: string[]; values: Record<string, string> }
+        calls.push(`PUT ${body.keys.join('+')} values:${Object.keys(body.values).join('+')}`)
+        return new Response(JSON.stringify({ name: 'p-userui-manual', namespace: 'kagent', exists: true, keys: body.keys }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      calls.push('UPDATE')
+      const headers = { 'Content-Type': 'application/grpc-web+proto' }
+      // As the proxy answers a refusal: trailers only. Or one empty message and an OK trailer.
+      if (!updateWorks) return new Response(null, { status: 200, headers: { ...headers, 'Grpc-Status': '10', 'Grpc-Message': 'the%20policy%20changed' } })
+      const trailer = new TextEncoder().encode('grpc-status: 0\r\n')
+      return new Response(new Uint8Array([0, 0, 0, 0, 0, 0x80, 0, 0, 0, trailer.length, ...trailer]), { status: 200, headers })
+    }) as typeof fetch
+    const result = await savePolicy(edited, 'kagent', cr('kagent', [manualRef(OLD, 'Authorization')])).then(() => 'saved', (e) => `failed: ${e instanceof Error ? e.message : e}`)
+    return `${result} | ${calls.join(' | ')}`
+  }
+  const refused = await run(false)
+  ok(refused === `failed: [aborted] the policy changed | GET | PUT ${NEW}+${OLD} values:${NEW} | UPDATE`, `a refused update leaves the Secret the key the policy still points at, and nothing is removed: ${refused}`)
+  const saved = await run(true)
+  ok(saved === `saved | GET | PUT ${NEW}+${OLD} values:${NEW} | UPDATE | PUT ${NEW} values:`, `an update that worked is followed by the removal: ${saved}`)
+}
 process.exit(fails ? 1 : 0)

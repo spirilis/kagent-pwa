@@ -159,22 +159,22 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
         setTried(true)
         if (issues.count) return toast(`Fix ${plural(issues.count, 'problem')} first`)
         save.mutate(undefined, {
-          onSuccess: () => {
+          onSuccess: (ref) => {
             setTried(false)
             setDraft(afterSave)
-            toast('Egress policy saved')
+            toast(ref.secretError ? `Policy saved, but the values it no longer uses are still in its Secret: ${errorText(ref.secretError)}` : 'Egress policy saved')
           },
           onError: (err) => toast(errorText(err)),
         })
       }}>
         {deprecated && <p className="hint">This policy uses the older single-credential form; saving writes it as rules.</p>}
-        <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined}
+        <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined} disabled={save.isPending}
           manual={{ enabled: manualEnabled, stored: secret.data?.keys, why: local ? undefined : `Typed-in values are kept only for policies in ${appNs}.` }} />
         {secret.error && <p className="hint">Typed-in values: {errorText(secret.error)}</p>}
         {tried && issues.policy.map((p) => <Problem key={p} text={p} />)}
         <div className="row-actions">
           <button type="submit" className="btn btn-ink te-btn" disabled={!dirty || save.isPending}>Save policy</button>
-          {dirty && <button type="button" className="btn te-btn" onClick={() => { setDraft(base); setTried(false) }}>Undo changes</button>}
+          {dirty && <button type="button" className="btn te-btn" disabled={save.isPending} onClick={() => { setDraft(base); setTried(false) }}>Undo changes</button>}
         </div>
       </form>
 

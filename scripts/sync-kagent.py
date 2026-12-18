@@ -53,16 +53,28 @@ def vendor_go(src, rev):
 CONV = ['a2aMetadata.ts', 'hitl.ts', 'transcriptOrder.ts', 'turnMachine.ts', 'types.ts']
 
 # P1 (useConversation.ts): refreshTranscript, which the chat page calls when a phone wakes and after a send refused
-# as busy, follows the turn it finds running, as the hook already does when a chat is opened.
+# as busy, follows the turn it finds running, as the hook already does when a chat is opened. Not once the page has
+# gone away: the hook aborts its turn when it unmounts, and a turn followed after that would have nothing to end it.
 P1 = [(
     '      setPending(history.awaitingReply ? { key, request: history.awaitingReply } : null);\n'
     '    } catch {\n'
     '      // Silent on purpose',
     '      setPending(history.awaitingReply ? { key, request: history.awaitingReply } : null);\n'
     "      // A turn running that this page is not following (a woken phone, another tab's turn): follow it, as on open.\n"
-    '      if (history.runningTaskId && !abortRef.current) void run({ text: "", attachTo: history.runningTaskId }, null);\n'
+    '      if (history.runningTaskId && !abortRef.current && !goneRef.current) void run({ text: "", attachTo: history.runningTaskId }, null);\n'
     '    } catch {\n'
     '      // Silent on purpose',
+), (
+    '  useEffect(() => () => abortRef.current?.abort(), []);\n',
+    '  useEffect(() => () => abortRef.current?.abort(), []);\n'
+    '  // P1: whether the page has gone away, for a refreshTranscript that comes back after it did.\n'
+    '  const goneRef = useRef(false);\n'
+    '  useEffect(() => {\n'
+    '    goneRef.current = false;\n'
+    '    return () => {\n'
+    '      goneRef.current = true;\n'
+    '    };\n'
+    '  }, []);\n',
 )]
 
 # C1 (a2aGrpcConversationClient.ts): an artifact read from history is dated by its timeline position (an RFC 3339

@@ -114,11 +114,28 @@ function Detail({ run }: { run: ScheduledRun }) {
 }
 
 /** The prompt saves on blur (with a toast), and Save shows only while there is something to save. */
+/**
+ * The text of a field that saves as it goes. A newer saved value replaces it only while nothing unsaved is typed
+ * in it: the save of this field's own text landing, or of its neighbour's, must not take what was typed since.
+ * `sent` marks a text as handed to a save, so the saved form of it (the server may tidy it) is taken too.
+ */
+function useFieldText(saved: string) {
+  const [text, setText] = useState(saved)
+  const last = useRef(saved)
+  const sentText = useRef(saved)
+  useEffect(() => {
+    const was = last.current
+    last.current = saved
+    setText((cur) => (cur === was || cur === sentText.current ? saved : cur))
+  }, [saved])
+  const sent = (v: string) => { sentText.current = v }
+  return [text, setText, sent] as const
+}
+
 function PromptEditor({ run }: { run: ScheduledRun }) {
   const { toast } = useShell()
   const saved = run.config?.prompt ?? ''
-  const [text, setText] = useState(saved)
-  useEffect(() => setText(saved), [saved])
+  const [text, setText, sent] = useFieldText(saved)
   const save = useWrite((prompt: string) => updateSchedule(run, { prompt }))
   const dirty = text !== saved
   const commit = () => {
@@ -127,6 +144,7 @@ function PromptEditor({ run }: { run: ScheduledRun }) {
       toast('The prompt cannot be empty')
       return
     }
+    sent(text)
     save.mutate(text, { onSuccess: () => toast('Prompt saved'), onError: (e) => toast(errorText(e)) })
   }
   return (
@@ -146,12 +164,8 @@ function PromptEditor({ run }: { run: ScheduledRun }) {
 function WhenEditor({ run }: { run: ScheduledRun }) {
   const { toast } = useShell()
   const c = run.config!
-  const [cron, setCron] = useState(c.schedule)
-  const [tz, setTz] = useState(c.timeZone)
-  useEffect(() => {
-    setCron(c.schedule)
-    setTz(c.timeZone)
-  }, [c.schedule, c.timeZone])
+  const [cron, setCron, sentCron] = useFieldText(c.schedule)
+  const [tz, setTz, sentTz] = useFieldText(c.timeZone)
   const save = useWrite((v: { schedule: string; timeZone: string }) => updateSchedule(run, v))
   // What the save underway is writing. Enter and then the blur it causes commit the same values twice, and the
   // second would go with the etag the first is using up.
@@ -161,6 +175,8 @@ function WhenEditor({ run }: { run: ScheduledRun }) {
     if (sending.current?.schedule === schedule && sending.current.timeZone === timeZone) return
     const v = { schedule, timeZone }
     sending.current = v
+    sentCron(schedule)
+    sentTz(timeZone)
     save.mutate(v, {
       onSuccess: () => toast('Schedule saved'),
       onError: (e) => toast(errorText(e)),

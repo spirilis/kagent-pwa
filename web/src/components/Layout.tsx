@@ -48,7 +48,9 @@ export function useControllerVersion() {
 export function Layout({ children }: { children: ReactNode }) {
   const wide = useWide()
   const { pathname } = useLocation()
-  const inChat = /^\/chats\/(?!templates\/)[^/]+\/[^/]+\/[^/]+/.test(pathname)
+  // A chat is /chats/<ns>/<agent>/<session>. Not the agent's edit page, which has the same shape: it is a form,
+  // with the tab bar, opened at its top.
+  const inChat = /^\/chats\/(?!templates\/)[^/]+\/[^/]+\/(?!edit(?:\/|$))[^/]+/.test(pathname)
   const immersive = !wide && inChat
   // A page opens at its top, not at the last page's scroll position (a chat sits at its bottom, which put Chats at
   // its end). Not for the browser's own back and forward, which restore the place, nor for a chat, which goes to

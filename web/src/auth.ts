@@ -98,9 +98,9 @@ async function tokenRequest(form: Record<string, string>): Promise<TokenResponse
 }
 
 // What authorizedFetch answers when the refresh could not reach a verdict: a 503, so the connection banner shows
-// the outage (with Retry) and the sign-in stays.
+// the outage (with Retry) and the sign-in stays. A problem like the server's own (api.ts reads one by its code).
 const unavailable = () =>
-  new Response(JSON.stringify({ title: 'Sign-in is temporarily unavailable', detail: 'Try again in a moment.' }), {
+  new Response(JSON.stringify({ status: 503, code: 'signin_unavailable', title: 'Sign-in is temporarily unavailable', detail: 'Try again in a moment.' }), {
     status: 503,
     headers: { 'Content-Type': 'application/problem+json' },
   })

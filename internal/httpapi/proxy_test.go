@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"encoding/base64"
+	"strings"
 	"testing"
 
 	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
+	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
 	"github.com/spirilis/kagent-pwa/internal/upstream"
 )
 
@@ -111,6 +113,50 @@ func TestProxyAllowsUpgradeSessionNotRevertSession(t *testing.T) {
 		}
 		if !allowed && (rec.Header().Get("Grpc-Status") != "12" || forwarded) { // 12: Unimplemented
 			t.Errorf("%s: grpc-status %q, forwarded %v; want refused", method, rec.Header().Get("Grpc-Status"), forwarded)
+		}
+	}
+}
+
+// A body over the limit is the caller's mistake (INVALID_ARGUMENT, "request too large"), not an outage: the
+// page would otherwise say the controller could not be reached. ListSessions, the one call whose body is read
+// here in full, gets a limit of its own size rather than an attachment's.
+func TestProxyRefusesAnOversizedBody(t *testing.T) {
+	h, fc := newServer(t, upstream.ModeTrustedProxy)
+	tok, _ := login(t, h, "alice", pw)
+	hdr := map[string]string{"Content-Type": "application/grpc-web+proto"}
+	// One ListSessions frame of exactly n bytes: the agent name takes up the room.
+	sessions := func(n int) string {
+		for pad := n; ; pad-- {
+			if f := grpcWebFrame(&apiv1.ListSessionsRequest{Agent: &apiv1.ResourceReference{Name: strings.Repeat("a", pad)}}); len(f) <= n {
+				if len(f) != n {
+					t.Fatalf("no ListSessions frame of %d bytes", n)
+				}
+				return f
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, path, body string
+		fits             bool
+	}{
+		{"a call at the limit", "/api/kagent.api.v1.AgentService/UpdateAgent", strings.Repeat("a", grpcproxy.MaxBody), true},
+		{"a call over the limit", "/api/kagent.api.v1.AgentService/UpdateAgent", strings.Repeat("a", grpcproxy.MaxBody+1), false},
+		{"ListSessions at its limit", "/api/kagent.api.v1.SessionService/ListSessions", sessions(grpcproxy.MaxListSessionsBody), true},
+		{"ListSessions over its limit", "/api/kagent.api.v1.SessionService/ListSessions", sessions(grpcproxy.MaxListSessionsBody + 1), false},
+	} {
+		fc.mu.Lock()
+		fc.last, fc.body = nil, nil
+		fc.mu.Unlock()
+		rec := do(h, "POST", c.path, tok, hdr, c.body)
+		fc.mu.Lock()
+		whole := string(fc.body) == c.body
+		fc.mu.Unlock()
+		status := rec.Header().Get("Grpc-Status")
+		if c.fits && (status != "0" || !whole) {
+			t.Errorf("%s: grpc-status %q, body intact upstream %v; want passed on", c.name, status, whole)
+		}
+		if !c.fits && (status != "3" || whole || rec.Header().Get("Grpc-Message") != "request%20too%20large") {
+			t.Errorf("%s: grpc-status %q %q, whole body upstream %v; want INVALID_ARGUMENT, too large", c.name, status, rec.Header().Get("Grpc-Message"), whole)
 		}
 	}
 }

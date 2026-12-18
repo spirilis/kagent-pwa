@@ -40,6 +40,10 @@ import (
 // MaxBody matches the controller's gRPC message limit, so chat attachments that fit there fit here.
 const MaxBody = 16 << 20
 
+// MaxListSessionsBody is the limit for ListSessions, the one request this proxy reads in full before passing it
+// on (see allCreators). It carries an agent, a filter and a page token, not an attachment.
+const MaxListSessionsBody = 64 << 10
+
 // Authorizer decides whether user may call method. Return an error to refuse (PERMISSION_DENIED).
 type Authorizer interface {
 	Authorize(ctx context.Context, user identity.User, fullMethod string, m Method) error
@@ -96,6 +100,11 @@ func New(target string, assert *upstream.Asserter, authz Authorizer, log *slog.L
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if errors.Is(err, context.Canceled) {
 				return // the phone went away (screen off, navigation); nothing to answer
+			}
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) { // the body ran past the limit while it was being sent on
+				grpcError(w, codeInvalidArgument, "request too large")
+				return
 			}
 			log.Warn("controller unreachable", "path", r.URL.Path, "err", err)
 			grpcError(w, codeUnavailable, "the kagent controller could not be reached")
@@ -197,7 +206,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		grpcError(w, codePermissionDenied, err.Error())
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxBody)
+	limit := int64(MaxBody)
+	if full == listSessions {
+		limit = MaxListSessionsBody
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if full == listSessions {
 		// all_creators lists every user's chats, names included, and kagent's default authorizer allows it.
 		// Nothing in the app needs it, so no browser may send it.

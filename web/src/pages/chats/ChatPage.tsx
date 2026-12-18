@@ -261,32 +261,46 @@ function ChatView() {
   const sendOne = async (q: Queued) => {
     flushing.current = true
     setSending(q.id)
+    // Kept in this browser until kagent has it: leaving the chat, a reload or a closed app in between sends it
+    // again under the same id when the chat is next opened.
+    queue.hold(q)
+    const taken = () => {
+      setSending(null)
+      queue.release(q.id)
+    }
     let accepted: Promise<boolean>
     try {
-      accepted = conv.sendQueued(q.text, undefined, () => setSending(null), q.id)
+      accepted = conv.sendQueued(q.text, undefined, taken, q.id)
     } finally {
       flushing.current = false
     }
     const ok = await accepted
-    setSending(null)
-    if (ok) {
-      backoff.current = 0
-      return
+    if (!ok) {
+      // Not accepted (refused, failed before kagent took it, or stopped first): the hook has taken its bubble off
+      // the transcript, and it waits at the front of the queue again.
+      queue.add(q.text, true, q.id)
+      setRefusedHead(q.id)
     }
-    // Not accepted (refused, failed before kagent took it, or stopped first): the hook has taken its bubble off
-    // the transcript, and it waits at the front of the queue again.
-    queue.add(q.text, true, q.id)
-    setRefusedHead(q.id)
+    taken()
+    if (ok) backoff.current = 0
   }
   const ready = !working && !question && !failed && !held && !stopping && !updating && !conv.isLoadingHistory && !conv.historyError &&
     holdUntil <= Date.now()
   const nextQueued = queue.items[0]
+  // A queued message kagent already has is not sent again. One accepted just as the page went away, before this
+  // browser heard so, is still in storage; once the history has loaded it is in the transcript under its id.
+  const landed = conv.isLoadingHistory ? undefined
+    : queue.items.find((q) => conv.messages.some((m) => m.role === 'user' && m.id === q.id))?.id
   useEffect(() => {
-    if (!ready || !nextQueued || flushing.current) return
+    if (landed) queue.remove(landed)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landed])
+  useEffect(() => {
+    if (!ready || !nextQueued || landed || flushing.current) return
     queue.remove(nextQueued.id)
     void sendOne(nextQueued)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, nextQueued])
+  }, [ready, nextQueued, landed])
 
   // A message while the agent asks something is the answer (queued sends never are).
   const answer = async (text: string) => {
@@ -315,9 +329,12 @@ function ChatView() {
     setHeld(true)
     await conv.cancel()
   }
+  // Not while the chat is being updated (kagent refuses the send, and the failed turn would hold the queue
+  // after the update) or its history is still loading (a turn may be running that the page has yet to find).
+  const noSendNow = updating || conv.isLoadingHistory
   const sendNow = async (id: string) => {
     const q = queue.items.find((it) => it.id === id)
-    if (!q) return
+    if (!q || noSendNow) return
     setHeld(false)
     backoff.current = 0
     setHoldUntil(0)
@@ -401,7 +418,7 @@ function ChatView() {
               <div key={q.id} className="bubble bubble-user bubble-queued">
                 <p className="queued-text"><span className="sr-only">Queued: </span>{q.text}</p>
                 <div className="queued-actions">
-                  <button type="button" className="queued-btn" onClick={() => void sendNow(q.id)}>Send now</button>
+                  <button type="button" className="queued-btn" disabled={noSendNow} onClick={() => void sendNow(q.id)}>Send now</button>
                   <button type="button" className="queued-btn" aria-label="Remove queued message" onClick={() => queue.remove(q.id)}>Remove</button>
                 </div>
               </div>
@@ -548,7 +565,9 @@ function Question({ q, conv, onGrow }: { q: PendingRequest; conv: Conv; onGrow: 
     return <ToolApproval key={`${q.taskId} ${q.tools.map((t) => t.id).join(' ')}`} q={q} busy={busy} onGrow={onGrow}
       onAnswer={(d) => act(() => conv.answerToolApproval(d))} />
   }
-  if (q.kind === 'ask_user') return <AskUser q={q} busy={busy} onAnswer={(a) => act(() => conv.answerQuestion(a))} />
+  // A new question (one answered elsewhere, the next found when the phone wakes) starts with its own empty
+  // answers: the ones kept for the question before it would not fit its list.
+  if (q.kind === 'ask_user') return <AskUser key={`${q.taskId} ${q.requestId}`} q={q} busy={busy} onAnswer={(a) => act(() => conv.answerQuestion(a))} />
   if (q.kind === 'url_elicitation') {
     return (
       <section className="question" aria-label="Sign-in link">
@@ -832,7 +851,11 @@ export function clearQueuedMessages() {
   }
 }
 
-/** The chat's queued messages, oldest first, kept in this browser (a reload or a woken phone keeps them). */
+/**
+ * The chat's queued messages, oldest first, kept in this browser (a reload or a woken phone keeps them). The
+ * message on its way to kagent is held too, ahead of the others and off the list: it is in storage until kagent
+ * has accepted it, so a page that goes away first finds it at the front of the queue again.
+ */
 function useQueue(session: string) {
   const key = `${QUEUE_PREFIX}${session}`
   const [items, setItems] = useState<Queued[]>(() => {
@@ -843,16 +866,20 @@ function useQueue(session: string) {
       return []
     }
   })
+  const [held, setHeld] = useState<Queued | null>(null)
   useEffect(() => {
+    const kept = held && !items.some((q) => q.id === held.id) ? [held, ...items] : items
     try {
-      if (items.length) localStorage.setItem(key, JSON.stringify(items))
+      if (kept.length) localStorage.setItem(key, JSON.stringify(kept))
       else localStorage.removeItem(key)
     } catch {
       // Private mode or full: the queue still works for this page.
     }
-  }, [key, items])
+  }, [key, items, held])
   return {
     items,
+    hold: (q: Queued) => setHeld(q),
+    release: (id: string) => setHeld((h) => (h?.id === id ? null : h)),
     add: (text: string, front = false, id = randomId()) => setItems((xs) => {
       if (xs.some((q) => q.id === id)) return xs
       const q = { id, text }

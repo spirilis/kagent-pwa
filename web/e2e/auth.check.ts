@@ -65,6 +65,9 @@ oauth('T0', 'R0')
 stand(() => 401, () => new Response('{}', { status: 503 }))
 res = await authorizedFetch('/api/x')
 ok(res.status === 503 && signedOut === 0 && access() === 'T0/R0', `a refresh without a verdict answers 503 and keeps the sign-in: ${res.status} ${access()}`)
+// api.ts takes its message from a problem only when the body has a code: without one the page said "503 ".
+const outage = await res.json() as { code?: string; detail?: string }
+ok(!!outage.code && outage.detail === 'Try again in a moment.', `that 503 is a problem with a code and a sentence to show: ${JSON.stringify(outage)}`)
 
 // A token about to expire is refreshed before the request goes out.
 oauth('T0', 'R0', 10_000)

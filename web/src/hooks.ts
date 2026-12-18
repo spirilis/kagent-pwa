@@ -43,7 +43,7 @@ export function preference<T extends string>(key: string, allowed: readonly T[],
   }
   const subscribe = (on: () => void) => {
     listeners.add(on)
-    const onStorage = (e: StorageEvent) => e.key === key && on()
+    const onStorage = (e: StorageEvent) => (e.key === key || e.key === null) && on() // null: storage was cleared
     window.addEventListener('storage', onStorage)
     return () => {
       listeners.delete(on)

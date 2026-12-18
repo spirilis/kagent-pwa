@@ -17,12 +17,14 @@ export interface ManualSecrets {
   why?: string
 }
 
-export function DestinationsEditor({ draft, setDraft, issues, manual }: {
+export function DestinationsEditor({ draft, setDraft, issues, manual, disabled }: {
   draft: PolicyDraft
   setDraft: Dispatch<SetStateAction<PolicyDraft>>
   /** Shown only once Save has been tried. */
   issues?: DraftIssues
   manual: ManualSecrets
+  /** While a save is underway: what it wrote is laid over the form when it lands, so nothing may change meanwhile. */
+  disabled?: boolean
 }) {
   const keys = manualKeys(draft)
   const secretName = manualSecretName(draft.name.trim() || '<policy>')
@@ -30,6 +32,7 @@ export function DestinationsEditor({ draft, setDraft, issues, manual }: {
     setDraft((cur) => ({ ...cur, destinations: cur.destinations.map((d) => (d.id === id ? f(d) : d)) }))
   const full = draft.destinations.length >= LIMITS.destinations
   return (
+    <fieldset className="fields" disabled={disabled}>
     <div className="stack">
       <p className="eyebrow">Destinations</p>
       <button type="button" className="add-row te-add" disabled={full}
@@ -44,6 +47,7 @@ export function DestinationsEditor({ draft, setDraft, issues, manual }: {
           onRemove={() => setDraft((cur) => ({ ...cur, destinations: cur.destinations.filter((x) => x.id !== d.id) }))} />
       ))}
     </div>
+    </fieldset>
   )
 }
 

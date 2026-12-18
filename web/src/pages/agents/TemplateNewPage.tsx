@@ -26,10 +26,10 @@ export function TemplateNewPage({ back }: { back: string }) {
 /** `home`: where the template's own page is, under Agent templates or under Tools. */
 export function TemplateEditPage({ home }: { home: string }) {
   const { ns = '', name = '' } = useParams()
-  // The form keeps what it first loaded; a save checks that it is still current.
-  const t = useTemplate(ns, name)
+  // The form keeps what it first loaded; a save checks that it is still current. So it starts from a copy read now.
+  const t = useTemplate(ns, name, true, true)
   const page = `${home}/${ns}/${name}`
-  if (!t.data) return <Loading back={page} title={`Edit ${name}`} error={t.error} />
+  if (!t.data || !t.isFetchedAfterMount) return <Loading back={page} title={`Edit ${name}`} error={t.error} />
   return <TemplateForm existing={t.data} back={page} />
 }
 

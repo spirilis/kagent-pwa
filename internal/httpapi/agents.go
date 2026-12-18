@@ -104,9 +104,14 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in createAgent
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, grpcproxy.MaxBody))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			problem(w, http.StatusRequestEntityTooLarge, "too_large", "the agent is too large to create here")
+			return
+		}
 		problem(w, http.StatusBadRequest, "bad_request", "body must be {name, spec, egressPolicy?}")
 		return
 	}

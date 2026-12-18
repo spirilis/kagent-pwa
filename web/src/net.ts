@@ -68,7 +68,8 @@ const unreachable = (status: number) => status >= 502 && status <= 504
 export interface Tracker {
   // Upload progress (0..1): bytes are moving; once all are sent the server gets PROCESSING_MS.
   progress: (fraction: number) => void
-  // The request finished: with an HTTP status, or 'network' when it never got an answer.
+  // The request finished: with an HTTP status, 'network' when it never got an answer, or 0 when the page gave it
+  // up (a deadline, a page left): that says nothing about the server either way.
   end: (result: number | 'network') => void
 }
 
@@ -86,7 +87,7 @@ export function track(uploadBytes?: number): Tracker {
     },
     end: (result) => {
       pending.delete(p)
-      down = result === 'network' || unreachable(result)
+      if (result !== 0) down = result === 'network' || unreachable(result)
       update()
     },
   }

@@ -82,7 +82,7 @@ func (s *Server) putEgressSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	u, _ := identity.FromContext(r.Context())
 	var in putEgressSecret
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSONBody))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&in); err != nil {
 		problem(w, http.StatusBadRequest, "bad_request", "body must be {namespace, keys, values}")

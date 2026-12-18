@@ -185,6 +185,11 @@ func writeTyped(w http.ResponseWriter, code int, contentType string, v any) {
 }
 
 // problem writes an RFC 9457 problem+json error with a stable machine-readable code.
+// maxJSONBody is the most a JSON request may hold. The bodies are decoded into maps and strings, which take many
+// times their size in memory (a 16 MiB body of small values: over 600 MB), and the largest honest one is a
+// policy's typed-in values: manualsecret.MaxKeys of manualsecret.MaxValueBytes each, 1 MiB.
+const maxJSONBody = 2 << 20
+
 func problem(w http.ResponseWriter, status int, code, detail string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("Cache-Control", "no-store")

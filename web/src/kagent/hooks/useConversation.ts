@@ -236,6 +236,14 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
   // Abort an in-flight turn when the page goes away, so a stream cannot set
   // state on an unmounted component.
   useEffect(() => () => abortRef.current?.abort(), []);
+  // P1: whether the page has gone away, for a refreshTranscript that comes back after it did.
+  const goneRef = useRef(false);
+  useEffect(() => {
+    goneRef.current = false;
+    return () => {
+      goneRef.current = true;
+    };
+  }, []);
 
   const run = useCallback(
     async (
@@ -652,7 +660,7 @@ export function useConversation(conversation: ConversationRef | undefined): Conv
       setTranscript((current) => mergeHistory(current, key, history.messages));
       setPending(history.awaitingReply ? { key, request: history.awaitingReply } : null);
       // A turn running that this page is not following (a woken phone, another tab's turn): follow it, as on open.
-      if (history.runningTaskId && !abortRef.current) void run({ text: "", attachTo: history.runningTaskId }, null);
+      if (history.runningTaskId && !abortRef.current && !goneRef.current) void run({ text: "", attachTo: history.runningTaskId }, null);
     } catch {
       // Silent on purpose: this is a background re-read of something already on
       // screen. A failed poll must not replace a readable transcript with an error,

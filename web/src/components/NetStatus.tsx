@@ -19,10 +19,15 @@ export function NetStatus() {
     if (net.kind === 'ok' && wasBad.current) {
       wasBad.current = false
       setRecovered(true)
-      const t = window.setTimeout(() => setRecovered(false), 2500)
-      return () => window.clearTimeout(t)
     }
   }, [net.kind])
+  // Its own timer: one tied to net.kind was dropped when a slow request followed within the 2.5 s, and
+  // "Connected again" then stayed until the next outage.
+  useEffect(() => {
+    if (!recovered) return
+    const t = window.setTimeout(() => setRecovered(false), 2500)
+    return () => window.clearTimeout(t)
+  }, [recovered])
 
   const retry = () => {
     clearDown()

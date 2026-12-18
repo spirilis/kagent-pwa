@@ -226,6 +226,23 @@ func TestCreateAgentRefuses(t *testing.T) {
 	}
 }
 
+// The body is decoded into maps, which take many times its size in memory: a spec is small, and the limit is
+// too.
+func TestCreateAgentBodyLimit(t *testing.T) {
+	body := func(n int) string {
+		const head, tail = `{"name":"bot","spec":{"harnessRef":{"name":"claude"},"x":"`, `"}}`
+		return head + strings.Repeat("a", n-len(head)-len(tail)) + tail
+	}
+	f := newFakeKagent()
+	post := agentsServer(t, f, Server{})
+	if rec := post(body(maxJSONBody + 1)); rec.Code != 413 || code(rec) != "too_large" || len(f.calls) != 0 {
+		t.Errorf("over the limit = %d %s, calls %v", rec.Code, rec.Body, f.calls)
+	}
+	if rec := post(body(maxJSONBody)); rec.Code != 201 {
+		t.Errorf("at the limit = %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestCreateAgentControllerErrors(t *testing.T) {
 	for c, want := range map[codes.Code]int{
 		codes.InvalidArgument: 400, codes.AlreadyExists: 409, codes.PermissionDenied: 403,

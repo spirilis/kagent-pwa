@@ -244,6 +244,8 @@ a.row-menu-item, a.icon-btn { text-decoration: none; }
 /* ---------- kagent-pwa: shared bits ---------- */
 .one-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+/* A fieldset only to disable what is in it: no box of its own. */
+.fields { margin: 0; padding: 0; border: 0; min-width: 0; }
 .center { text-align: center; }
 .ul { text-decoration: underline; text-underline-offset: 3px; color: var(--primary-text); }
 .link-btn { border: 0; background: none; padding: 0; text-decoration: underline; color: inherit; font-weight: 700; }
@@ -460,5 +462,6 @@ select.input { appearance: auto; }
 .queued-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .queued-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .queued-btn { min-height: 36px; padding: 0 12px; border: 1.5px solid var(--primary); border-radius: 18px; background: var(--surface); color: var(--primary-text); font-size: 13px; font-weight: 700; }
+.queued-btn:disabled { opacity: .5; }
 .queued-hint { align-self: flex-end; text-align: right; }
 .toolrun-time { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }

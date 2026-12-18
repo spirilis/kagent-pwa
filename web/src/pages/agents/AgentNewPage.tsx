@@ -27,8 +27,11 @@ export function AgentNewPage() {
 
 export function AgentEditPage() {
   const { ns = '', agent = '' } = useParams()
-  const a = useAgent(ns, agent)
-  if (!a.data) return <Loading back={`/chats/${ns}/${agent}`} title={`Edit ${agent}`} error={a.error} />
+  // The form keeps what it first loaded and a save checks that it is still current, so it starts from a copy
+  // read now: one cached before a change made on another page (an egress switch, a tool binding) could only be
+  // refused. Once shown the form stays, whatever is read later.
+  const a = useAgent(ns, agent, true)
+  if (!a.data || !a.isFetchedAfterMount) return <Loading back={`/chats/${ns}/${agent}`} title={`Edit ${agent}`} error={a.error} />
   return <AgentForm existing={a.data} />
 }
 
@@ -96,7 +99,8 @@ function AgentForm({ existing }: { existing?: AgentCR }) {
   const choose = (value: string) => {
     // Editing an agent that used a template: None starts from a copy of that template, to change from there.
     if (existing && value === INLINE && !base) {
-      const from = nsTemplates?.find((t) => t.metadata.name === (template === INLINE ? '' : template))?.spec
+      if (!nsTemplates) return // the templates are still loading (the option is disabled until then)
+      const from = nsTemplates.find((t) => t.metadata.name === (template === INLINE ? '' : template))?.spec
       if (from) {
         const draft = draftFromSpec(from)
         setBase({ spec: from, draft })
@@ -177,7 +181,9 @@ function AgentForm({ existing }: { existing?: AgentCR }) {
             <option value="" disabled>{templates ? 'Choose a template…' : 'Loading…'}</option>
             {existing && !templates && template && template !== INLINE && <option value={template}>{template}</option>}
             {templates?.map((t) => <option key={t} value={t}>{t}</option>)}
-            <option value={INLINE}>None: set it up here</option>
+            {/* Editing an agent that uses a template: None starts from a copy of that template, so it waits for
+                the templates. Chosen before they came, it started from nothing and a save dropped the rest. */}
+            <option value={INLINE} disabled={!!existing && !base && !nsTemplates}>None: set it up here</option>
           </select>
           {existing && inline && !loaded?.inline && <p className="hint">Starts as a copy of the template it used; the template itself is not changed.</p>}
           {allTemplates.error && <p className="error">{errorText(allTemplates.error)}</p>}

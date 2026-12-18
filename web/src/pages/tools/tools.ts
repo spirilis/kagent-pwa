@@ -85,18 +85,26 @@ export function useTemplates() {
   return useQuery({ queryKey: ['agentTemplates'], queryFn: listTemplates })
 }
 
-export function useTemplate(namespace: string, name: string, enabled = true) {
+/**
+ * `fresh`: read it again when the page opens, however recently it was cached. For an edit form, which keeps what
+ * it first loaded and refuses to save over a newer copy: it waits for that read (`isFetchedAfterMount`), so it
+ * does not start from a copy that a change made on another page has already left behind.
+ */
+export function useTemplate(namespace: string, name: string, enabled = true, fresh = false) {
   return useQuery({
     queryKey: ['agentTemplate', namespace, name],
     queryFn: () => getTemplate(namespace, name),
     enabled,
+    refetchOnMount: fresh ? 'always' : true,
   })
 }
 
-export function useAgent(namespace: string, name: string) {
+/** `fresh`: as for useTemplate. */
+export function useAgent(namespace: string, name: string, fresh = false) {
   return useQuery({
     queryKey: ['agent', namespace, name],
     queryFn: () => getAgent(namespace, name),
+    refetchOnMount: fresh ? 'always' : true,
     // A new agent is not ready at once.
     refetchInterval: (q) => (q.state.data && !isReady(q.state.data) ? 4_000 : false),
   })

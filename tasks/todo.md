@@ -1035,3 +1035,80 @@ Checks: `make test vet`, tsc, the fake selftest (90 checks, 5 new), the smoke (3
 
 Deployed 0.1.37 on linode with `upgr.sh 0.1.37` (rev 40): pod on `kagent-pwa:0.1.37`, 1/1 ready, `/healthz` and `/ui/` 200.
 Tool approvals are still untried against real kagent there: no agent has `requireApproval` on.
+
+## The GEMINI-NOTES.md audit, checked (2026-12-18), 0.1.38
+Checked all 18 rows against the code at 0.1.37 and kagent (pin 986ee31d, main e125e15c; linode runs 8cceede8). The
+per-finding record is `GEMINI-NOTES-RESPONSE.md` (untracked, next to the notes). Every cited line exists; none of the
+seven rows rated High is High on linode; seven claims are false and five re-raise Round 28 decisions.
+
+### Doing
+- [x] #7 (the one with weight): `POST /api/v1/agents` read up to 16 MiB into `map[string]any` (a 16 MiB body of small
+  values: 650-740 MB in a standalone decode, limit 256Mi). Cap 2 MiB. ListSessions read through a 64 KiB cap. An
+  oversized body on a streamed method answers INVALID_ARGUMENT, not UNAVAILABLE.
+- [x] #2: `key` on `<AskUser>` (a question answered elsewhere and a longer one found on wake threw in render).
+- [x] #1: `inChat` no longer matches `/chats/:ns/:agent/edit` (the page opened scrolled and lost the tab bar).
+- [x] #3: a message stays in storage until kagent accepts it (leaving, a reload or a killed tab lost it); Send now
+  waits for an update or a history load.
+- [x] #13, #12: "Connected again" times out on its own; an aborted request leaves the outage banner; the synthetic
+  503 carries a `code`; `preference` follows a cleared storage.
+- [x] #14c, #14b: egress fields disabled while saving; a typed value left on a rule of another type is cleared by a save.
+- [x] #16b: a schedule field follows the saved value only while nothing unsaved is typed in it.
+- [x] #17a, #17b: "None" waits for the templates; an edit form waits for a fresh read of what it edits.
+- [x] #4a: P1 does not follow a turn after the page went away (in `sync-kagent.py`, checked against the pin).
+- [x] #14a: Secret keys are pruned after the policy update, not before (no API change).
+- [x] `Chart.yaml` 0.1.38; `make test vet`, web build, helm lint, the smoke once.
+
+### Not doing
+- #6 `validIP`: it refuses mapped loopback, the metadata address and zones already (ran); Lease write is the boundary.
+  `lastRenew`: a no-op, and C3.
+- #15: this UI cannot make a duplicate binding and the Claude and Codex translators refuse one; a failed discovery
+  still lists the server, so Delete works, and without `|| !server` it would answer NotFound.
+- #13 SwipeRow close-on-click (close-on-press is the documented design); #4 abort every controller on unmount
+  (Stop-then-leave would no longer cancel); #17 gate on `!isFetching` (unmounts the form on every poll).
+- Decided before: #11 StrictMode (B4), #12 `storage` listener, #9 failover state and follower eviction (C4.2, C4.3).
+- #5 (local login, off on linode): the overshoot is bounded by what is in flight; a bcrypt semaphore answering 503 is
+  a cheaper sign-in block than the full table. #8, #9c-e, #10, #18: unreachable, harmless or documentation.
+- Upstream, not patched here: `refreshTranscript`'s unconditional `setPending`, `run()` not aborting the prior
+  controller, unfiltered artifacts on re-attach, legacy `answerAt`, `retryAfterMs: 0`.
+
+### Review (0.1.38)
+Done as planned, all eight groups. Beyond the plan's wording:
+- #7: an agent body over the limit answers 413 `too_large` (the 400 said "body must be {name, spec, …}"). The limit
+  is one constant, `maxJSONBody` (2 MiB), shared with the egress-secret PUT. At 2 MiB the worst body still costs about
+  80 MB to decode (standalone probe; 650-740 MB at 16 MiB), so one request no longer kills a 256Mi pod and three at
+  once still could. Only a signed-in user can send one.
+- #3: the message being sent is held in the queue's storage, off the list, until kagent accepts it (`hold` /
+  `release` in `useQueue`), which also covers a message typed and sent directly. A stored message that is already in
+  the loaded transcript under its id is dropped, not sent again (kagent would replay its turn).
+- #16b: the fields follow the saved value while clean, or while they hold exactly the text last sent (so the
+  server's own form of it is taken). Splitting the two effects alone left Enter-then-type and Save prompt wiping.
+- #17b: `useAgent` / `useTemplate` take `fresh` (refetchOnMount: 'always'); the edit pages wait for
+  `isFetchedAfterMount`, once. A failed re-read still shows the form from the cached copy, as before.
+- #14a: `secretSteps` (pure, in `egress:check`). The save reads the Secret's keys first (one more GET per save of a
+  policy with typed-in rules), keeps them through the write before the update and removes them after it. A failed
+  removal is tried twice and then said in the toast: the policy is saved. When both sets exceed 64 keys the old
+  order is used.
+- #4a: P1 is now two edits (the line, and a `goneRef` set in an effect so StrictMode's second mount clears it).
+  Checked by applying the script's P1 to `git show 986ee31d:ui/src/api/hooks/useConversation.ts`: equal to the
+  vendored file after its banner. `make sync` was not run (it vendors the checkout's HEAD, not the pin).
+
+Verified:
+- `make test vet`: the Go suite with two new tests (`TestProxyRefusesAnOversizedBody`,
+  `TestCreateAgentBodyLimit`), both failing on the 0.1.37 server code (201 for a 2 MiB+1 agent, grpc-status 14
+  for an oversized call, an oversized ListSessions passed on); `egress:check` 63 (8 new), `auth:check` 29 (1 new),
+  `agents:check`; `tsc -b`, the fake's typecheck, `helm lint`.
+- #14a end to end in `egress:check`, with the server stood in for: `savePolicy` on a refused update makes GET,
+  one PUT that still lists the dropped key, the update, and no second PUT; on an update that works, the removal
+  follows. In the smoke, "removing a rule removes its key from the Secret and the policy" passes through the new order.
+- The browser smoke: 321 PASS, 0 FAIL (5 new: a question swapped while the page slept, a reload with a send on its
+  way, the agent edit page at its top and with the tab bar). Run again with the `key` and the route test taken out:
+  exactly those three steps fail (the old pick still shown; the form at scroll 8; no tab bar), 318 pass.
+- The inChat test run in node over every route shape.
+
+Not reproduced in a browser (read and reasoned, or covered by a pure check only): Send now during an update, the
+"Connected again" timer and the aborted-request banner, the synthetic 503's text on a page, the schedule fields,
+"None" before the templates load, the stale edit form, P1 after unmount, and the egress fields disabled during a
+save. A stored message that kagent already has (accepted as the page went away) being dropped rather than sent
+again: the smoke holds the request before it reaches kagent, so that case is untested; kagent answers a resend
+under the same id with the old turn either way. The reload step was not run against the old queue code: there a
+message sent directly was never in storage, so the step's first reading would be empty.

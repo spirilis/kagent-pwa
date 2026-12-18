@@ -105,3 +105,10 @@ saw the multi-part shape.
 - A card that grows after it is shown (a field opens, a row appears) and a screen that shrinks (the phone keyboard)
   both move a chat's end under the sticky composer; the scroll-to-end only ran on new messages. Check any new control
   in a chat at 412x560 as well as 412x891. (0.1.37)
+
+- **Undo a temporary edit by copying the file back, never with `git checkout -- <file>`** while the file has
+  uncommitted work: checking a test against the old sources that way threw away the two tests just written
+  (0.1.38). Copy the file aside with its checksum first, edit, run, copy back, verify the checksum.
+- **`scripts/sync-kagent.py` runs `main()` when imported.** To check a patch against the pin, exec the source up to
+  `def main` and call `patched()` on `git show <pin>:…`; an import re-vendors from the checkout's HEAD (only a stray
+  argument stopped it). (0.1.38)
