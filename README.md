@@ -9,7 +9,10 @@ A phone-first web app for [kagent](https://kagent.dev), installable from Chrome 
   kept in the browser.
   **+ New**, under the agents, makes an agent or an agent template (see [New agents](#new-agents-and-templates-and-editing-them)). A
   row's ⋮ edits an agent or (on Tools) agent template, and deletes a chat, agent or template.
-- **Schedules**: pause, run now, and edit the prompt and the timing.
+- **Schedules**: pause, run now, and edit the prompt and the timing. The cron expression is said in plain words, also
+  while you type it ("Weekdays, every 15 minutes from 09:00 to 17:45", "Quarterly on the 1st at 09:00"). Where no short
+  words say exactly when it runs, the expression itself is shown: `*/7 * * * *` starts over each hour, and
+  `0 9 1 * 1` runs on the 1st and on every Monday.
 - **Tools**: RemoteMCPServers, and binding them to agents and agent templates.
 - **Egress**: EgressPolicies. A rule's credential is a Secret, an Actor JWT, an external
   [credential provider](#credential-providers), or a value typed straight into the form (see below).
@@ -400,7 +403,7 @@ Keep the session key: a new one signs everyone out. The Ingress keeps streamed c
 | `make dev` | Runs the fake controller plus the server at http://127.0.0.1:18080/ui/; sign in as `smoke` / `smoke-test-password-0123` |
 | `make phone` | `make dev`, published on your LAN for a real phone (below) |
 | `make ui-test` | The browser smoke test: Galaxy S26 Ultra, 1440 px and 2560 px, run against the real server and the fake controller in the Playwright image, on their own ports (28080/28083), so it works while `make dev` is up. Screenshots, light and dark, land in `web/e2e-shots/` |
-| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), the edit-form check (`npm run agents:check`), the sign-in check (`npm run auth:check`: what a 401 does to an OAuth or local session, with `fetch` stood in for; the only test of the OAuth refresh paths in the browser), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
+| `make test vet` | Go tests, the egress rule check (`npm run egress:check`), the edit-form check (`npm run agents:check`), the sign-in check (`npm run auth:check`: what a 401 does to an OAuth or local session, with `fetch` stood in for; the only test of the OAuth refresh paths in the browser), the cron wording check (`npm run cron:check`), and vet. The Go tests include two replicas on one file-store directory: a sign-in that crosses replicas at every hop, a store outage, and a BoltDB control that must fail |
 | `npm --prefix web run fake:selftest` | Checks the fake controller against a running instance |
 | `make sync` | Re-vendors kagent's generated clients and its conversation layer from `../kagent/kagent` (`KAGENT_SRC=…`) |
 

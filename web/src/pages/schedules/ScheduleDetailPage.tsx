@@ -12,7 +12,8 @@ import type { ScheduledRun } from '../../gen/kagent/api/v1/scheduled_runs_pb'
 import { useWrite } from '../../hooks'
 import { relTime, tsDate } from '../../kagentApi'
 import { PauseSwitch, RunNowButton } from './SchedulesPage'
-import { EXEC_LABEL, PRESETS, deleteSchedule, describeCron, execTone, updateSchedule, useExecutions, useSchedule, useSchedules } from './schedules'
+import { describeCron } from './cron'
+import { EXEC_LABEL, PRESETS, deleteSchedule, execTone, updateSchedule, useExecutions, useSchedule, useSchedules } from './schedules'
 
 export function ScheduleDetailPage() {
   const { id = '' } = useParams()

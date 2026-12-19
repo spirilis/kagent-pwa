@@ -1,4 +1,4 @@
-// Scheduled runs: queries, writes and the bits of cron the UI explains in words.
+// Scheduled runs: queries, writes and the presets. The words for a cron expression are in cron.ts.
 import { create } from '@bufbuild/protobuf'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -94,25 +94,5 @@ export const PRESETS: { label: string; cron: string }[] = [
   { label: 'Weekdays 9:00', cron: '0 9 * * 1-5' },
   { label: 'Mondays 9:00', cron: '0 9 * * 1' },
 ]
-
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-const pad = (n: string) => n.padStart(2, '0')
-
-/** Plain words for the common shapes of cron; the expression itself otherwise. */
-export function describeCron(expr: string): string {
-  const f = expr.trim().split(/\s+/)
-  if (f.length !== 5) return expr
-  const [min, hour, dom, mon, dow] = f
-  const num = (s: string) => /^\d+$/.test(s)
-  if (dom !== '*' || mon !== '*') return expr
-  if (num(min) && hour === '*' && dow === '*') return min === '0' ? 'Every hour' : `Every hour at :${pad(min)}`
-  if (/^\*\/\d+$/.test(min) && hour === '*' && dow === '*') return `Every ${min.slice(2)} minutes`
-  if (!num(min) || !num(hour)) return expr
-  const at = `${pad(hour)}:${pad(min)}`
-  if (dow === '*') return `Every day at ${at}`
-  if (dow === '1-5') return `Weekdays at ${at}`
-  if (num(dow) && +dow < 7) return `${DAYS[+dow]}s at ${at}`
-  return expr
-}
 
 export const defaultTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'

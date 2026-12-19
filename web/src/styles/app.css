@@ -276,6 +276,8 @@ select.input { appearance: auto; }
 .check .switch { width: 44px; height: 26px; }
 .sched-row { gap: 4px; }
 .sched-row .row-body { color: var(--text); }
+/* A cron expression with no words is shown as typed, and a long list in it has no space to break at. */
+.sched-row .row-desc, .field label { overflow-wrap: anywhere; }
 .side-links a { display: flex; align-items: center; gap: 10px; }
 
 /* ---------- chat ---------- */

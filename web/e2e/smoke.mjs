@@ -1034,6 +1034,10 @@ try {
   check(await p.getByLabel('Agent').locator('option[value^="team-b/"]').count() === 0, 'a new schedule offers only kagent-namespace agents')
   await p.getByLabel('Name').fill('Smoke sweep')
   await p.getByLabel('Prompt').fill('Say hello.')
+  await p.getByLabel(/^When/).fill('0 9 1 1,4,7,10 *')
+  check(await p.getByText('When · Quarterly on the 1st at 09:00', { exact: true }).isVisible(), 'a typed cron expression is said in words')
+  await p.getByLabel(/^When/).fill('0 9 1 * 1')
+  check(await p.getByText('When · 0 9 1 * 1', { exact: true }).isVisible(), 'one with no exact words is shown as typed')
   await p.getByRole('button', { name: 'Weekdays 9:00' }).click()
   await fits(p, 'new schedule')
   await shoot(p, 'phone-schedule-new', { fullPage: true })
@@ -1058,6 +1062,42 @@ try {
     const value = await when.inputValue()
     check(saves.length === 1 && value === '0 8 * * *', `a tap on a preset while the When field is focused saves once (${saves.length} saves, field "${value}")`)
     check(await when.evaluate((el) => el === document.activeElement), 'and the field keeps the focus')
+
+    // Long words wrap, in the label and in the list's row, and neither widens the page. The response is awaited,
+    // not the toast: the one above says the same.
+    await when.fill('*/15 9-17 * * 1-5')
+    const saved = p.waitForResponse((r) => r.url().includes('ScheduledRunService/UpdateScheduledRun'))
+    await when.press('Enter')
+    await saved
+    const words = 'Weekdays, every 15 minutes from 09:00 to 17:45'
+    check(await p.getByText(`When · ${words}`, { exact: true }).isVisible(), 'the schedule says its custom timing in words')
+    await fits(p, 'schedule with long timing words')
+    await shoot(p, 'phone-schedule-words', { fullPage: true })
+    await p.getByRole('link', { name: /^Back to/ }).click()
+    const row = p.getByRole('list', { name: 'Schedules' }).locator('li').filter({ hasText: 'Smoke sweep' })
+    const desc = row.getByText(`${words} · `)
+    await desc.waitFor()
+    // On one line with an ellipsis, the row would be a single line high and lose the time zone.
+    const fitsIn = (loc) => loc.evaluate((el) => el.scrollWidth <= el.clientWidth)
+    check(await fitsIn(desc), `and so does its row in the list, uncut (${await desc.innerText()})`)
+    await fits(p, 'schedules with long timing words')
+    await shoot(p, 'phone-schedules-words', { fullPage: true })
+
+    // No words for this one, and no space in it to break at: it must not run under the row's switch.
+    const long = `${Array.from({ length: 25 }, (_, i) => i * 2 + 1).join()} 9 * * *`
+    await row.getByRole('link', { name: 'Open Smoke sweep' }).click()
+    await when.fill(long)
+    const savedLong = p.waitForResponse((r) => r.url().includes('ScheduledRunService/UpdateScheduledRun'))
+    await when.press('Enter')
+    await savedLong
+    const label = p.getByText(`When · ${long}`, { exact: true })
+    check(await fitsIn(label), 'a long expression wraps in the label')
+    await fits(p, 'schedule with a long expression')
+    await p.getByRole('link', { name: /^Back to/ }).click()
+    const longDesc = row.getByText(`${long} · `)
+    await longDesc.waitFor()
+    check(await fitsIn(longDesc), 'and in its row in the list')
+    await shoot(p, 'phone-schedules-long', { fullPage: true })
   }
 
   // Tools: mint an MCP server with a secret header, bind it to a template, pick tools, require approval.

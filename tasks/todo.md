@@ -1116,3 +1116,20 @@ message sent directly was never in storage, so the step's first reading would be
 Deployed 0.1.38 on linode with `upgr.sh 0.1.38` (rev 41): pod on `kagent-pwa:0.1.38`, 1/1 ready, no restarts,
 titler lease held, `/healthz` and `/ui/` 200. None of the fixes has been tried against real kagent there yet: the
 checks ran against the fake controller.
+
+## Cron schedules in plain words (0.1.39, 2026-12-18)
+Idea from kagent's UI (#3933, `describeCron`); written anew here, as theirs words weekday 7 (which kagent refuses)
+and leaves `0 */2 * * *` and `*/15 9-17 * * 1-5` raw.
+- [x] `web/src/pages/schedules/cron.ts`: lists, ranges, steps and names, read as robfig/cron reads them. Words only
+  when they say exactly when it runs, else the expression. `*/7 * * * *` is no longer "Every 7 minutes".
+- [x] The timing line wraps in the Schedules list: on one line the long words lost the time zone (seen in the smoke's
+  screenshot, not by a check; the smoke checks it now). A long expression without words breaks anywhere, there and
+  in the form's label, so it does not run under the row's switch.
+- [x] `npm run cron:check` (in `make test`), smoke steps, README, `Chart.yaml` 0.1.39.
+
+Verified: `make test vet`, helm lint, the smoke (331 PASS, 0 FAIL). Once, outside the repo: 1.5 million random
+expressions, the 124,390 that got words run through robfig/cron v3.0.1: none refused, none without a next run, no two
+with the same words and different run times, no schedule with two wordings; and the words, read back into run times
+by a separate small parser, matched robfig's for every one.
+The describer is a pure function of the field's text, so it has no state to race.
+Known and left: "Monthly on the 31st" skips months without one, as the words usually mean.

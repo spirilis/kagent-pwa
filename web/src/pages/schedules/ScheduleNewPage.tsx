@@ -5,7 +5,8 @@ import { errorText } from '../../api'
 import { TopBar, useShell } from '../../components/Layout'
 import { useWrite } from '../../hooks'
 import { useAgents } from '../chats/AgentsPage'
-import { PRESETS, createSchedule, defaultTimeZone, describeCron } from './schedules'
+import { describeCron } from './cron'
+import { PRESETS, createSchedule, defaultTimeZone } from './schedules'
 
 export function ScheduleNewPage() {
   const navigate = useNavigate()

@@ -9,7 +9,8 @@ import { SwipeRow } from '../../components/SwipeRow'
 import type { ScheduledRun } from '../../gen/kagent/api/v1/scheduled_runs_pb'
 import { useWrite } from '../../hooks'
 import { relTime, tsDate } from '../../kagentApi'
-import { describeCron, runNow, updateSchedule, useSchedules } from './schedules'
+import { describeCron } from './cron'
+import { runNow, updateSchedule, useSchedules } from './schedules'
 
 export function SchedulesPage() {
   const runs = useSchedules()
@@ -45,7 +46,8 @@ function ScheduleRow({ run }: { run: ScheduledRun }) {
       <div className="row sched-row">
         <Link className="row-body" to={`/schedules/${run.id}`} draggable={false}>
           <span className="row-name one-line">{c?.name || 'Untitled'}</span>
-          <span className="row-desc one-line">{describeCron(c?.schedule ?? '')}{c?.timeZone ? ` · ${c.timeZone}` : ''}</span>
+          {/* Wraps: cut, it would lose the end of the hours and the time zone. */}
+          <span className="row-desc">{describeCron(c?.schedule ?? '')}{c?.timeZone ? ` · ${c.timeZone}` : ''}</span>
           <span className="row-meta one-line">
             {run.agent?.name} · {c?.paused ? 'paused' : `next ${relTime(tsDate(run.nextExecutionTime))}`}
           </span>

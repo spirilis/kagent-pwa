@@ -18,6 +18,7 @@ test:
 	npm --prefix web run -s egress:check
 	npm --prefix web run -s agents:check
 	npm --prefix web run -s auth:check
+	npm --prefix web run -s cron:check
 
 vet:
 	go vet ./...
