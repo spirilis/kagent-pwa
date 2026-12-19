@@ -1133,3 +1133,6 @@ with the same words and different run times, no schedule with two wordings; and 
 by a separate small parser, matched robfig's for every one.
 The describer is a pure function of the field's text, so it has no state to race.
 Known and left: "Monthly on the 31st" skips months without one, as the words usually mean.
+
+Deployed 0.1.39 on linode with `upgr.sh 0.1.39` (rev 42): pod 1/1 ready, titler lease held, `/healthz` and `/ui/` 200,
+and the served bundle holds the new wording. Not looked at signed in there.
