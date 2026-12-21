@@ -1150,3 +1150,6 @@ unknown data part as JSON.
 
 Verified: `make test vet`, fake selftest (90), the smoke (332 PASS, 0 FAIL). The check fails 3 of 10 without the
 filter; the smoke step was not run against the old code.
+
+Deployed 0.1.40 on linode with `upgr.sh 0.1.40` (rev 43): pod on `kagent-pwa:0.1.40`, 1/1 ready, no restarts, titler
+lease held, `/healthz` and `/ui/` 200, and the served bundle holds the filter. Not looked at signed in there.
