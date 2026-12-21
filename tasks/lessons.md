@@ -112,3 +112,8 @@ saw the multi-part shape.
 - **`scripts/sync-kagent.py` runs `main()` when imported.** To check a patch against the pin, exec the source up to
   `def main` and call `patched()` on `git show <pin>:…`; an import re-vendors from the checkout's HEAD (only a stray
   argument stopped it). (0.1.38)
+
+- **Change only the project the user named.** Asked to squelch Gemini's thought signature in kagent-pwa, I also
+  wrote and committed a root-cause fix in kagent itself (a worktree branch); the user had me revert it: kagent
+  changes go through the kagent community, by the user. When the cause is upstream, describe it and offer the
+  change; don't make it. (0.1.40)
