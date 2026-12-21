@@ -24,6 +24,13 @@ const TOOL_KINDS = new Set(['tool_call', 'tool_result', 'tool_not_run'])
 const isToolPart = (p: ConversationPart): p is ConversationDataPart => p.kind === 'data' && TOOL_KINDS.has(p.dataKind)
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
+/** The part Gemini ends a turn with: no text, only its thought signature (an opaque token the model wants back
+ * on its next call; with `thought` when it closes reasoning). kagent's own runtime passes it on as an untyped data
+ * part (go/adk, through ADK's ToA2APart fallback), so chats with Gemini agents keep one. A reader has no use for it. */
+export const isThoughtSignature = (p: ConversationPart) =>
+  p.kind === 'data' && p.dataKind === 'unknown' && typeof p.data.thoughtSignature === 'string'
+  && Object.keys(p.data).every((k) => k === 'thoughtSignature' || k === 'thought')
+
 /** Whether a result reports a failure: kagent's runtimes mark one with `isError` beside an `error` message
  * (go/adk toolFailure, harness/runtime/a2a); a call a person rejected did not run. */
 export function failed(result: ConversationDataPart): boolean {
@@ -61,7 +68,7 @@ export function layoutTranscript(messages: readonly ConversationMessage[]): Tran
     }
     m.parts.forEach((p, i) => {
       if (!isToolPart(p)) {
-        if (p.kind === 'text' && !p.text.trim()) return
+        if ((p.kind === 'text' && !p.text.trim()) || isThoughtSignature(p)) return
         if (!prose.length) start = i
         prose.push(p)
         run = undefined

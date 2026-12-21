@@ -458,6 +458,22 @@ try {
   await frames.first().dblclick()
   check(byMouse === '[true,false]' && JSON.stringify(await wideOf()) === '[false,false]', 'a mouse double-click does the same, and back', () => byMouse)
 
+  // Gemini's thought signature (an untyped data part after the answer, in the same artifact) is not drawn,
+  // streamed or reloaded.
+  await msg.fill('Answer as Gemini about the web pod')
+  await p.getByRole('button', { name: 'Send' }).click()
+  await p.getByRole('button', { name: 'Stop' }).waitFor({ state: 'detached', timeout: 15000 })
+  const geminiShown = async () => {
+    const last = p.locator('.bubble-agent').last()
+    await last.getByText('said as Gemini would').waitFor({ timeout: 10000 })
+    return { pre: await last.locator('pre.data').count(), sig: (await p.locator('.transcript').innerText()).includes('thoughtSignature') }
+  }
+  const sigLive = await geminiShown()
+  check(sigLive.pre === 0 && !sigLive.sig, 'a Gemini thought signature after the answer is not shown', () => JSON.stringify(sigLive))
+  await p.reload()
+  const sigStored = await geminiShown()
+  check(sigStored.pre === 0 && !sigStored.sig, 'nor after a reload, from the stored task', () => JSON.stringify(sigStored))
+
   // A turn with a failing call: the block updates in place, with finished/failed counts once one failed.
   const runsBefore = await p.locator('.toolrun').count()
   await msg.fill('Any warnings in kagent?')

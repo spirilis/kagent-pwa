@@ -13,7 +13,8 @@
     "fake:typecheck": "tsc --noEmit -p e2e/fake-controller/tsconfig.json",
     "agents:check": "tsx e2e/agent-edit.check.ts",
     "auth:check": "tsx e2e/auth.check.ts",
-    "cron:check": "tsx e2e/cron.check.ts"
+    "cron:check": "tsx e2e/cron.check.ts",
+    "transcript:check": "tsx e2e/transcript.check.ts"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0",

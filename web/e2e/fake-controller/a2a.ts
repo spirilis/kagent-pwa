@@ -68,6 +68,10 @@ function dataPart(kind: "function_call" | "function_response", data: Json): Part
   });
 }
 
+/** What Gemini's last empty-text part becomes in kagent's runtime: the genai Part as JSON, without part-type. */
+const thoughtSignaturePart = (): Part =>
+  create(PartSchema, { content: { case: "data", value: fromJson(ValueSchema, { thoughtSignature: "EthpCtVpAVjVB3t7HoAcgeRJ3IDs3kk8Vwal7gAOoDb20P6s+qcu3+kNj8hrUR2PI==" }) } });
+
 const toolCall = (id: string, name: string, args: Json) => dataPart("function_call", { id, name, args });
 const toolResult = (id: string, name: string, response: Json) => dataPart("function_response", { id, name, response });
 
@@ -106,6 +110,9 @@ interface Script {
   ms?: number;
   /** Stream the answer in this many pieces (default 6). */
   pieces?: number;
+  /** End the answer as kagent's own runtime does with a Gemini model: the final artifact holds the text and
+   * then an untyped data part with only the model's thought signature (ADK's ToA2APart fallback). */
+  signature?: boolean;
 }
 
 function templateSpecOf(agent: K8sObject | undefined): Json {
@@ -161,6 +168,14 @@ function scriptFor(agent: K8sObject | undefined, prompt: string): Script {
       result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
       answer: Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1}: the web pod is Running, and here is more about it so the answer runs long.`).join("\n\n"),
       pieces: 160,
+    };
+  }
+  if (/\bas gemini\b/i.test(prompt)) {
+    return {
+      tool: "k8s_get_pods", args: { namespace: "default" },
+      result: { result: "NAME READY STATUS RESTARTS\nweb-7d9f8 1/1 Running 0" },
+      answer: `The web pod is Running, said as Gemini would for "${subject}".`,
+      signature: true,
     };
   }
   if (/\btake your time\b/i.test(prompt)) {
@@ -352,14 +367,14 @@ class Emitter {
   /** Streams text in pieces. whole: the last frame repeats the full text (append=false), so the stored
    * artifact holds one part; without it the stored artifact keeps one text part per piece, as kagent stored
    * the titler's replies live (a reader must concatenate the parts, not put each on its own line). */
-  async stream(text: string, whole = true, count?: number): Promise<void> {
+  async stream(text: string, whole = true, count?: number, tail: Part[] = []): Promise<void> {
     const id = uuidv7();
     const pieces = chunks(text, count);
     for (let i = 0; i < pieces.length; i += 1) {
       this.artifact(artifact([textPart(pieces[i])], Date.now(), id), i > 0, !whole && i === pieces.length - 1);
       await this.pause(DELAY.chunk);
     }
-    if (whole) this.artifact(artifact([textPart(text)], Date.now(), id), false, true);
+    if (whole) this.artifact(artifact([textPart(text), ...tail], Date.now(), id), false, true);
   }
 }
 
@@ -459,7 +474,7 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
   await out.pause(script.ms ?? DELAY.tool);
   out.artifact(artifact([toolResult(callId, script.tool, script.result)]), false, true);
   await out.pause(DELAY.tool);
-  await out.stream(script.answer, true, script.pieces);
+  await out.stream(script.answer, true, script.pieces, script.signature ? [thoughtSignaturePart()] : []);
   out.finish(status(TaskState.COMPLETED));
 }
 

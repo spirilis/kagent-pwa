@@ -1136,3 +1136,17 @@ Known and left: "Monthly on the 31st" skips months without one, as the words usu
 
 Deployed 0.1.39 on linode with `upgr.sh 0.1.39` (rev 42): pod 1/1 ready, titler lease held, `/healthz` and `/ui/` 200,
 and the served bundle holds the new wording. Not looked at signed in there.
+
+## Gemini's thought signature hidden in chats (0.1.40, 2026-12-20)
+Seen in a chat with a Gemini agent on the new `kagent` Harness: a `{ "thoughtSignature": "…" }` block after each answer.
+Cause, in kagent: Gemini ends a response with an empty-text part carrying only its thought signature; go/adk's
+`genAIPartConverter` hands it to ADK's `ToA2APart`, whose fallback turns the whole genai Part into an untyped data
+part, stored in the answer's artifact (seen on linode: parts `[text, data{thoughtSignature}]`). Both UIs draw an
+unknown data part as JSON.
+- [x] `layoutTranscript` (toolActivity.ts) skips such a part as it skips empty text: not drawn, no empty bubble,
+  does not split a tool run. Other unknown data is still shown. Stored chats are covered too.
+- [x] `npm run transcript:check` (in `make test`); the fake controller answers "… as Gemini …" with the signature
+  part; smoke steps live and after a reload. README, `Chart.yaml` 0.1.40.
+
+Verified: `make test vet`, fake selftest (90), the smoke (332 PASS, 0 FAIL). The check fails 3 of 10 without the
+filter; the smoke step was not run against the old code.

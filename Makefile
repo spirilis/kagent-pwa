@@ -19,6 +19,7 @@ test:
 	npm --prefix web run -s agents:check
 	npm --prefix web run -s auth:check
 	npm --prefix web run -s cron:check
+	npm --prefix web run -s transcript:check
 
 vet:
 	go vet ./...
