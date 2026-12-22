@@ -646,12 +646,28 @@ function admitProvider(path: string, { name, path: credential }: Json) {
   }
 }
 
+const PASSTHROUGH_HOST = /^(\*\.([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)+|([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\.)*)[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/;
+const isSet = (list: unknown, max: number, valid: (v: unknown) => boolean): list is unknown[] =>
+  Array.isArray(list) && list.length >= 1 && list.length <= max && new Set(list).size === list.length && list.every(valid);
+
+/** The CRD's rules (go/api/v1alpha3/egresspolicy_types.go). An empty list is left out, as kagent stores it. */
 function admitEgress(ref: { namespace: string; name: string }, value: K8sObject): Json {
-  const destinations = ((value.spec ?? {}) as Json).destinations;
-  if (!Array.isArray(destinations) || destinations.length === 0) {
-    throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations: Required value`);
+  const spec = (value.spec ?? {}) as Json;
+  const destinations = (spec.destinations ?? []) as Json[];
+  const tlsPassthrough = (spec.tlsPassthrough ?? []) as { hostnames?: unknown; ports?: { numbers?: unknown } }[];
+  const refuse = (why: string) => invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec${why}`);
+  if (!Array.isArray(destinations)) throw refuse(".destinations: Invalid value");
+  if (!Array.isArray(tlsPassthrough)) throw refuse(".tlsPassthrough: Invalid value");
+  let grants = destinations.length;
+  for (const [i, t] of tlsPassthrough.entries()) {
+    const numbers = t.ports?.numbers;
+    if (!isSet(t.hostnames, 64, (h) => typeof h === "string" && h.length <= 253 && PASSTHROUGH_HOST.test(h))) throw refuse(`.tlsPassthrough[${i}].hostnames: Invalid value`);
+    if (!isSet(numbers, 16, (n) => Number.isInteger(n) && (n as number) >= 1 && (n as number) <= 65535)) throw refuse(`.tlsPassthrough[${i}].ports.numbers: Invalid value`);
+    grants += t.hostnames.length * numbers.length;
   }
-  for (const [i, d] of (destinations as Json[]).entries()) {
+  if (grants === 0) throw refuse(": Invalid value: requires a destination or a tlsPassthrough entry");
+  if (grants > 64) throw refuse(": Invalid value: grants at most 64 destinations, counting each tlsPassthrough hostname and port");
+  for (const [i, d] of destinations.entries()) {
     if (typeof d.origin !== "string" || !/^https?:\/\//.test(d.origin)) {
       throw invalid(`EgressPolicy.api.kagent.dev "${ref.name}" is invalid: spec.destinations[${i}].origin: must be an http(s) origin`);
     }
@@ -665,7 +681,7 @@ function admitEgress(ref: { namespace: string; name: string }, value: K8sObject)
       if (r.credentialProvider) admitProvider(`${path}.credentialProvider`, r.credentialProvider as Json);
     }
   }
-  return { destinations };
+  return { ...(destinations.length ? { destinations } : {}), ...(tlsPassthrough.length ? { tlsPassthrough: tlsPassthrough as unknown as Json[] } : {}) };
 }
 
 export const egressPolicyService: Partial<ServiceImpl<typeof EgressPolicyService>> = {

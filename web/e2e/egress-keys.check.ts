@@ -1,7 +1,7 @@
 // The Secret keys of typed-in egress credentials, over several rules and destinations, and credential providers:
 // npm run egress:check (also part of `make test`). Exits non-zero on a failure.
 import {
-  afterSave, manualKeys, newPolicyRequest, reloadedDraft, savePolicy, secretSteps, secretWrite, specFromDraft, draftFromPolicy, draftIssues, emptyRule, LIMITS,
+  afterSave, manualKeys, newPolicyRequest, passthroughGrants, reloadedDraft, resourceFromDraft, savePolicy, secretSteps, secretWrite, specFromDraft, draftFromPolicy, draftIssues, emptyRule, LIMITS,
   type PolicyDraft, type RuleDraft,
 } from '../src/pages/egress/egress'
 let fails = 0
@@ -75,8 +75,27 @@ for (const [name, path, want] of [
 const wild = draftIssues(draft([['https://*.example.com', [rule('Authorization', { credential: 'provider', value: '', providerName: 'vault.example.com', providerPath: 't' })]]]), false)
 ok(Object.values(wild.destinations).flat().some((x) => x.includes('wildcard')), 'a provider rule on a wildcard origin is refused')
 
-// ---------- what a save writes to the typed-in Secret ----------
 type CR = Parameters<typeof draftFromPolicy>[0]
+// TLS passthrough: not edited here, kept by a save, and counted toward the 64 destinations.
+{
+  const dests = (n: number) => Array.from({ length: n }, (_, i) => ({ origin: `https://d${i}.example` }))
+  const tls = [{ hostnames: ['cache.example.com', '*.pinned.example.com'], ports: { numbers: [443, 8443] } }]
+  const cr = (spec: object) => ({ metadata: { name: 'p', namespace: 'kagent' }, spec }) as CR
+  const said = (p: CR, d = draftFromPolicy(p)) => draftIssues(d, false, false, passthroughGrants(p).length).policy.join(' ')
+  const mixed = cr({ destinations: dests(1), tlsPassthrough: tls })
+  const only = cr({ tlsPassthrough: tls })
+  same(passthroughGrants(only), ['cache.example.com:443', 'cache.example.com:8443', '*.pinned.example.com:443', '*.pinned.example.com:8443'], 'each hostname is granted on each port')
+  same(passthroughGrants(cr({ destinations: dests(1) })), [], 'a policy without passthrough grants none')
+  same(said(only), '', 'a policy with passthrough only can be saved')
+  const none = { ...draftFromPolicy(mixed), destinations: [] }
+  same(said(mixed, none), '', 'the last destination can go while something is passed through')
+  same(resourceFromDraft(none, mixed).spec, { destinations: [], tlsPassthrough: tls }, 'the save that removes it keeps the passthrough')
+  same(said(cr({ destinations: dests(1) }), none), 'Add at least one destination.', 'without passthrough a destination is still needed')
+  same(said(cr({ destinations: dests(60), tlsPassthrough: tls })), '', '60 destinations and 4 passed through fit')
+  same(said(cr({ destinations: dests(61), tlsPassthrough: tls })), 'Use at most 64 destinations, counting the 4 passed through.', '61 and 4 do not')
+}
+
+// ---------- what a save writes to the typed-in Secret ----------
 const manualRef = (k: string, header: string) => ({ header, secretKeyRef: { name: 'p-userui-manual', key: k } })
 const cr = (namespace: string, rules: object[]): CR => ({ metadata: { name: 'p', namespace }, spec: { destinations: [{ origin: 'https://api.x.com', rules }] } } as CR)
 const said = (f: () => unknown) => { try { f(); return '' } catch (e) { return String(e) } }

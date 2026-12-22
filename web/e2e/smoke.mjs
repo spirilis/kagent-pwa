@@ -1287,6 +1287,34 @@ try {
   await p.getByRole('textbox', { name: 'Provider name' }).first().waitFor()
   check(await pick.count() === 0, 'without a list, the provider name is a text box again')
 
+  // TLS passthrough: shown, not edited, and kept by a save, also when the last destination goes.
+  {
+    const TLS = '"tlsPassthrough":[{"hostnames":["cache.example.com","*.pinned.example.com"],"ports":{"numbers":[443,8443]}}]'
+    const tlsSpec = async () => JSON.stringify((await (await fetch(FAKE + '/apis/api.kagent.dev/v1alpha3/namespaces/kagent/egresspolicies/pinned-tls')).json()).spec)
+    await tab(p, 'Egress')
+    const row = p.getByRole('link', { name: /pinned-tls/ })
+    const rowText = await row.innerText()
+    check(rowText.includes('4 TLS passthrough') && !rowText.includes('destination') && rowText.includes('cache.example.com:443'), 'the list names what a passthrough-only policy grants', () => rowText)
+    await row.click()
+    await p.getByRole('heading', { name: 'pinned-tls' }).waitFor()
+    const card = p.getByRole('group', { name: 'TLS passthrough' })
+    const cardText = await card.innerText()
+    check(cardText.includes('*.pinned.example.com') && cardText.includes('443, 8443') && await card.locator('input, button').count() === 0, 'a policy shows its TLS passthrough, read-only', () => cardText)
+    await fits(p, 'tls passthrough')
+    await shoot(p, 'phone-policy-passthrough', { fullPage: true })
+    await p.getByRole('button', { name: 'Add destination' }).click()
+    await p.getByLabel('Origin').fill('https://added.example.com')
+    await p.getByRole('button', { name: 'Save policy' }).click()
+    await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+    let spec = await tlsSpec()
+    check(spec.includes('https://added.example.com') && spec.includes(TLS), 'adding a destination keeps the TLS passthrough', () => spec)
+    await p.getByRole('button', { name: 'Remove destination https://added.example.com' }).click()
+    await p.getByRole('button', { name: 'Save policy' }).click()
+    await p.getByRole('button', { name: 'Undo changes' }).waitFor({ state: 'hidden' })
+    spec = await tlsSpec()
+    check(spec === `{${TLS}}`, 'the last destination can be removed and the TLS passthrough stays', () => spec)
+  }
+
   // Typed-in credential: the value goes to <policy>-userui-manual (owned by the policy), the rule points at it,
   // and the value never reaches the controller.
   const VALUE1 = 'typed-S3cret-one', VALUE2 = 'typed-S3cret-two', VALUE3 = 'typed-S3cret-three'

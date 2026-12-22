@@ -298,6 +298,10 @@ function seedResources(): void {
         ],
       }],
     }),
+    // TLS passthrough only: kagent leaves out the empty destinations.
+    egressPolicy(NAMESPACE, "pinned-tls", {
+      tlsPassthrough: [{ hostnames: ["cache.example.com", "*.pinned.example.com"], ports: { numbers: [443, 8443] } }],
+    }),
     egressPolicy("platform", "package-mirrors", {
       destinations: [{ origin: "https://registry.npmjs.org" }, { origin: "https://pypi.org" }],
     }),

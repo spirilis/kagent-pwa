@@ -13,13 +13,20 @@ import { useAgents } from '../chats/AgentsPage'
 import { updateAgentWith } from '../tools/tools'
 import { Problem } from '../tools/ServerNewPage'
 import {
-  afterSave, appliedState, deletePolicy, draftFromPolicy, draftIssues, emptyDestination, hasTypedValues, isEgressPolicyRef, refersTo,
+  afterSave, appliedState, deletePolicy, draftFromPolicy, draftIssues, emptyDestination, hasTypedValues, isEgressPolicyRef, passthroughGrants, refersTo,
   reloadedDraft, savePolicy, specKey, useEgressSecret, usePolicies, usePolicy,
   type PolicyDraft,
 } from './egress'
-import { DestinationsEditor } from './PolicyForm'
+import { DestinationsEditor, PassthroughCard } from './PolicyForm'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** "2 destinations", "1 destination · 3 TLS passthrough", or "3 TLS passthrough" for a policy with nothing else. */
+function grantsText(p: EgressPolicyCR): string {
+  const dests = p.spec.destinations?.length ?? 0
+  const passed = passthroughGrants(p).length
+  return [dests || !passed ? plural(dests, 'destination') : '', passed ? `${passed} TLS passthrough` : ''].filter(Boolean).join(' · ')
+}
 
 export function EgressPage() {
   const ns = useAppNamespace()
@@ -42,8 +49,8 @@ export function EgressPage() {
                 <Link className="row" to={`/egress/${ns}/${p.metadata.name}`}>
                   <div className="row-body">
                     <span className="row-name one-line">{p.metadata.name}</span>
-                    <span className="row-desc one-line">{(p.spec.destinations ?? []).map((d) => d.origin.replace(/^https?:\/\//, '')).join(', ')}</span>
-                    <span className="row-meta one-line">{plural(p.spec.destinations?.length ?? 0, 'destination')} · used by {plural(used, 'agent')}</span>
+                    <span className="row-desc one-line">{[...(p.spec.destinations ?? []).map((d) => d.origin.replace(/^https?:\/\//, '')), ...passthroughGrants(p)].join(', ')}</span>
+                    <span className="row-meta one-line">{grantsText(p)} · used by {plural(used, 'agent')}</span>
                   </div>
                   <Chevron />
                 </Link>
@@ -142,7 +149,8 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
     setBase(next)
     // Only a new resourceVersion means a new copy; `base` is read as it was before it.
   }, [policy.metadata.resourceVersion])
-  const issues = draftIssues(draft, false)
+  const passthrough = passthroughGrants(policy).length
+  const issues = draftIssues(draft, false, false, passthrough)
   const save = useWrite(() => savePolicy(draft, appNs, policy))
   const del = useWrite(() => deletePolicy(ns, name))
   const deprecated = (policy.spec.destinations ?? []).some((d) => d.authentication)
@@ -151,7 +159,7 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
     <Pager sib={sib} to={(to) => `/egress/${ns}/${to}`} disabled={dirty} ignore="button, input, textarea, select, label">
       <section className="hero">
         <h1 className="title">{name}</h1>
-        <p className="lede">{ns} · {plural(policy.spec.destinations?.length ?? 0, 'destination')} · used by {plural(users.length, 'agent')}</p>
+        <p className="lede">{ns} · {grantsText(policy)} · used by {plural(users.length, 'agent')}</p>
       </section>
 
       <form className="section stack" noValidate onSubmit={(e) => {
@@ -168,8 +176,9 @@ function PolicyDetail({ policy, sib }: { policy: EgressPolicyCR; sib: Neighbours
         })
       }}>
         {deprecated && <p className="hint">This policy uses the older single-credential form; saving writes it as rules.</p>}
-        <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined} disabled={save.isPending}
+        <DestinationsEditor draft={draft} setDraft={setDraft} issues={tried ? issues : undefined} disabled={save.isPending} passthrough={passthrough}
           manual={{ enabled: manualEnabled, stored: secret.data?.keys, why: local ? undefined : `Typed-in values are kept only for policies in ${appNs}.` }} />
+        {passthrough > 0 && <PassthroughCard entries={policy.spec.tlsPassthrough!} />}
         {secret.error && <p className="hint">Typed-in values: {errorText(secret.error)}</p>}
         {tried && issues.policy.map((p) => <Problem key={p} text={p} />)}
         <div className="row-actions">

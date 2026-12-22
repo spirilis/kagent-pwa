@@ -184,6 +184,13 @@ then it is a dropdown. A rule that already names another provider keeps it, mark
 convenience, not a security control: a request naming another provider is not refused, so the providers themselves
 must authorize. Only signed-in users can read it.
 
+## TLS passthrough
+
+A policy can also list hosts whose TLS the egress gateway forwards without decrypting (kagent's `tlsPassthrough`,
+upstream #4076, after 1.1.0). A policy's page shows them read-only, and a save keeps them; change them with kubectl.
+Each hostname on each port counts toward the 64 destinations a policy may grant, and a policy with passthrough needs
+no destination.
+
 ## Chat titles
 
 kagent stores one display name per chat (`Session.name`, in its database) and never fills it in, so every chat

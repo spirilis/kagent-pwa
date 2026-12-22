@@ -1153,3 +1153,21 @@ filter; the smoke step was not run against the old code.
 
 Deployed 0.1.40 on linode with `upgr.sh 0.1.40` (rev 43): pod on `kagent-pwa:0.1.40`, 1/1 ready, no restarts, titler
 lease held, `/healthz` and `/ui/` 200, and the served bundle holds the filter. Not looked at signed in there.
+
+## Sync with kagent f461739a (v1.1.0-17), TLS passthrough shown (2026-12-22), 0.1.41
+Checked against kagent 1.1.0: nothing breaking, nothing new to vendor. No vendored file changed from the pin (986ee31d)
+to v1.1.0, nor to what linode runs (v1.1.0-6-g4603bb46). The controller's new TLS port (8444) is beside 8083, which the
+app keeps using. After 1.1.0: `session_creator` in ResolveAgentIdentity (unused here) and #4076, `tlsPassthrough` in an
+EgressPolicy, with `destinations` now optional. linode's CRD does not have the field yet.
+- [x] `make sync`: the three `SOURCE` files and `agent_identity_pb.ts`; P1, C1 and the attachments cut still apply.
+- [x] A policy's page shows its passthrough hosts and ports read-only (as kagent's UI does); the list names and counts
+  them. A save kept them already (`resourceFromDraft` lays the form over the loaded spec).
+- [x] The form's rules: no destination needed when something is passed through, and each hostname and port counts toward
+  the 64. The entries are read from the loaded policy, not copied into the draft, so a reload cannot leave them stale.
+- [x] Fake controller: the CRD's rules for the field, a passthrough-only policy (`pinned-tls`), empty lists left out.
+- [x] `egress:check`, fake selftest, smoke steps, README, `Chart.yaml` 0.1.41.
+Left: a host and port both passed through and listed as a destination is accepted by kagent but grants nothing; the form
+does not warn (nor does kagent's), and the agent's row says "Not applied" with the reason.
+
+Verified: `make test vet`, helm lint, the fake selftest (94), the smoke (337 PASS, 0 FAIL), its screenshots read. Not
+tried against a real kagent with the field.

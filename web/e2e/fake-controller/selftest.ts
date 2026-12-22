@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   check(ready.length === agents.agents.length - 1, "exactly one agent is not ready");
   check((await client(AgentTemplateService).listAgentTemplates({}, alice)).agentTemplates.length >= 3, "ListAgentTemplates");
   check((await client(ToolService).listToolServers({}, alice)).toolServers.length === 3, "ListToolServers");
-  check((await client(EgressPolicyService).listEgressPolicies({ namespace: "kagent" }, alice)).egressPolicies.length === 3, "ListEgressPolicies(kagent)");
+  check((await client(EgressPolicyService).listEgressPolicies({ namespace: "kagent" }, alice)).egressPolicies.length === 4, "ListEgressPolicies(kagent)");
 
   console.log("creating and deleting");
   const object = (kind: string, name: string, spec: JsonObject) =>
@@ -304,6 +304,14 @@ async function main(): Promise<void> {
     const value = { metadata: { name: "slack-api" }, spec: { destinations: [{ origin: "https://slack.com", rules: [{ header: "Authorization", ...credential }] }] } };
     await expectCode(client(EgressPolicyService).updateEgressPolicy({ ref: egressRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "EgressPolicy", value } }, alice), Code.InvalidArgument, `UpdateEgressPolicy with ${what}`);
   }
+  const tls = (hosts: number) => [{ hostnames: Array.from({ length: hosts }, (_, i) => `h${i}.example.com`), ports: { numbers: [443] } }];
+  const writeSpec = (spec: JsonObject) =>
+    client(EgressPolicyService).updateEgressPolicy({ ref: egressRef, resource: { apiVersion: "api.kagent.dev/v1alpha3", kind: "EgressPolicy", value: { metadata: { name: "slack-api" }, spec } } }, alice);
+  const tlsOnly = (await writeSpec({ destinations: [], tlsPassthrough: tls(64) })).egressPolicy!.resource!.value!;
+  check(JSON.stringify(tlsOnly.spec) === JSON.stringify({ tlsPassthrough: tls(64) }), "UpdateEgressPolicy keeps tlsPassthrough and leaves out empty destinations");
+  await expectCode(writeSpec({ destinations: [{ origin: "https://slack.com" }], tlsPassthrough: tls(64) }), Code.InvalidArgument, "UpdateEgressPolicy with 65 destinations, passthrough counted");
+  await expectCode(writeSpec({ destinations: [] }), Code.InvalidArgument, "UpdateEgressPolicy that grants nothing");
+  await expectCode(writeSpec({ tlsPassthrough: [{ hostnames: ["cache.example.com"], ports: { numbers: [] } }] }), Code.InvalidArgument, "UpdateEgressPolicy with a passthrough entry without ports");
   await client(EgressPolicyService).deleteEgressPolicy({ ref: egressRef }, alice);
   await expectCode(client(EgressPolicyService).getEgressPolicy({ ref: egressRef }, alice), Code.NotFound, "Egress create/update/delete round trip");
 

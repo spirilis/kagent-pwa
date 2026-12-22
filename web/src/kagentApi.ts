@@ -117,7 +117,14 @@ export interface EgressDestination {
   authentication?: EgressRule
 }
 
-export type EgressPolicyCR = CR<{ destinations: EgressDestination[] }>
+/** TLS the egress gateway forwards without decrypting, to every hostname on every port. */
+export interface EgressTLSPassthrough {
+  hostnames: string[]
+  ports: { numbers: number[] }
+}
+
+/** At least one of the two; kagent leaves out an empty list. */
+export type EgressPolicyCR = CR<{ destinations?: EgressDestination[]; tlsPassthrough?: EgressTLSPassthrough[] }>
 
 /** The CR inside a StructuredObject. */
 export function unwrap<T>(o: StructuredObject | undefined): T | undefined {

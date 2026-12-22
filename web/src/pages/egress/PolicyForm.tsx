@@ -3,6 +3,7 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { useCredentialProviders } from '../../api'
 import { Cross, Plus } from '../../components/Icons'
+import type { EgressTLSPassthrough } from '../../kagentApi'
 import {
   emptyDestination, emptyRule, isWildcard, LIMITS, manualKeys, manualSecretName,
   type DestinationDraft, type DraftIssues, type PolicyDraft, type RuleDraft,
@@ -17,7 +18,7 @@ export interface ManualSecrets {
   why?: string
 }
 
-export function DestinationsEditor({ draft, setDraft, issues, manual, disabled }: {
+export function DestinationsEditor({ draft, setDraft, issues, manual, disabled, passthrough = 0 }: {
   draft: PolicyDraft
   setDraft: Dispatch<SetStateAction<PolicyDraft>>
   /** Shown only once Save has been tried. */
@@ -25,12 +26,14 @@ export function DestinationsEditor({ draft, setDraft, issues, manual, disabled }
   manual: ManualSecrets
   /** While a save is underway: what it wrote is laid over the form when it lands, so nothing may change meanwhile. */
   disabled?: boolean
+  /** How many host:port pairs the policy passes through: they share the destinations' limit. */
+  passthrough?: number
 }) {
   const keys = manualKeys(draft)
   const secretName = manualSecretName(draft.name.trim() || '<policy>')
   const setDest = (id: number, f: (d: DestinationDraft) => DestinationDraft) =>
     setDraft((cur) => ({ ...cur, destinations: cur.destinations.map((d) => (d.id === id ? f(d) : d)) }))
-  const full = draft.destinations.length >= LIMITS.destinations
+  const full = draft.destinations.length + passthrough >= LIMITS.destinations
   return (
     <fieldset className="fields" disabled={disabled}>
     <div className="stack">
@@ -48,6 +51,22 @@ export function DestinationsEditor({ draft, setDraft, issues, manual, disabled }
       ))}
     </div>
     </fieldset>
+  )
+}
+
+/** A policy's TLS passthrough entries, shown and not edited: a save keeps them as they are. */
+export function PassthroughCard({ entries }: { entries: EgressTLSPassthrough[] }) {
+  return (
+    <div className="te-card" role="group" aria-label="TLS passthrough">
+      <p className="eyebrow">TLS passthrough</p>
+      {entries.map((t, i) => (
+        <dl className="kv" key={i}>
+          <dt>Hosts</dt><dd className="mono">{t.hostnames.map((h) => <div key={h}>{h}</div>)}</dd>
+          <dt>{t.ports.numbers.length === 1 ? 'Port' : 'Ports'}</dt><dd className="mono">{t.ports.numbers.join(', ')}</dd>
+        </dl>
+      ))}
+      <p className="hint">The gateway forwards TLS to these hosts without decrypting it: it adds no credential and sees no request. Saving keeps them; to change them, edit the policy with kubectl.</p>
+    </div>
   )
 }
 

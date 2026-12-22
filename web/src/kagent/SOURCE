@@ -1,1 +1,1 @@
-986ee31d3a5a636922b606f2b44f23b3ad793179 feat(telemetry): record the model endpoint on GenAI chat spans and metrics (#4041)
+f461739a810097207d204933a2f414a1483b5466 feat(api): let an EgressPolicy pass TLS through the egress gateway (#4076)

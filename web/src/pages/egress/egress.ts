@@ -107,6 +107,10 @@ const ruleDraft = (r: EgressRule, policy: string): RuleDraft => {
 /** The rules a destination sets: its rules, or the deprecated single authentication as the first rule. */
 export const destinationRules = (d: EgressDestination): EgressRule[] => d.rules ?? (d.authentication ? [d.authentication] : [])
 
+/** The host:port pairs a policy passes through without decrypting. Each counts as a destination toward kagent's limit. */
+export const passthroughGrants = (p: EgressPolicyCR): string[] =>
+  (p.spec.tlsPassthrough ?? []).flatMap((t) => t.hostnames.flatMap((h) => t.ports.numbers.map((n) => `${h}:${n}`)))
+
 export function draftFromPolicy(p: EgressPolicyCR): PolicyDraft {
   return {
     name: p.metadata.name,
@@ -189,7 +193,7 @@ export function specFromDraft(d: PolicyDraft) {
   return { destinations: d.destinations.map((x) => destinationFromDraft(x, d.name.trim(), keys)) }
 }
 
-/** The resource to send; an edit keeps the loaded object (resourceVersion, labels, unknown fields). */
+/** The resource to send; an edit keeps the loaded object (resourceVersion, labels, tlsPassthrough, unknown fields). */
 export function resourceFromDraft(d: PolicyDraft, existing?: EgressPolicyCR): EgressPolicyCR {
   const name = d.name.trim()
   const namespace = d.namespace.trim()
@@ -277,8 +281,9 @@ export interface DraftIssues {
   count: number
 }
 
-/** `nameOptional`: a new policy made with an agent, named by the server when its name is blank. */
-export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false): DraftIssues {
+/** `nameOptional`: a new policy made with an agent, named by the server when its name is blank. `passthrough`: how
+ * many host:port pairs the policy being edited passes through (passthroughGrants), which a save keeps. */
+export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false, passthrough = 0): DraftIssues {
   const policy: string[] = []
   if (isNew) {
     const name = d.name.trim()
@@ -288,8 +293,10 @@ export function draftIssues(d: PolicyDraft, isNew: boolean, nameOptional = false
     if (ns) policy.push(ns)
   }
   const spec = specFromDraft(d)
-  if (spec.destinations.length === 0) policy.push('Add at least one destination.')
-  if (spec.destinations.length > LIMITS.destinations) policy.push(`Use at most ${LIMITS.destinations} destinations.`)
+  if (spec.destinations.length + passthrough === 0) policy.push('Add at least one destination.')
+  if (spec.destinations.length + passthrough > LIMITS.destinations) {
+    policy.push(`Use at most ${LIMITS.destinations} destinations${passthrough ? `, counting the ${passthrough} passed through` : ''}.`)
+  }
   const origins = spec.destinations.map((x) => x.origin).filter(Boolean)
   const repeated = origins.find((o, i) => origins.indexOf(o) !== i)
   if (repeated) policy.push(`${repeated} is listed twice.`)
