@@ -1171,3 +1171,6 @@ does not warn (nor does kagent's), and the agent's row says "Not applied" with t
 
 Verified: `make test vet`, helm lint, the fake selftest (94), the smoke (337 PASS, 0 FAIL), its screenshots read. Not
 tried against a real kagent with the field.
+
+Deployed 0.1.41 on linode with `upgr.sh 0.1.41` (rev 44): pod on `kagent-pwa:0.1.41`, 1/1 ready, no restarts, titler
+lease held, `/healthz` and `/ui/` 200, and the served bundle holds the new card. Not looked at signed in there.
