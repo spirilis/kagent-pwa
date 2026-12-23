@@ -67,6 +67,7 @@ type Controller interface {
 	Rename(ctx context.Context, id, name string) error
 	ListTasks(ctx context.Context, agent controller.Ref, chat string, history bool) ([]*a2apb.Task, error)
 	Send(ctx context.Context, agent controller.Ref, chat, messageID, text string) (*a2apb.SendMessageResponse, error)
+	SendStream(ctx context.Context, agent controller.Ref, chat, messageID, text string, onFrame func(*a2apb.StreamResponse)) (*a2apb.Task, error)
 	ListToolServers(ctx context.Context) ([]*apiv1.ToolServer, error)
 	ListHarnesses(ctx context.Context, namespace string) ([]*apiv1.Harness, error)
 	ListModelConfigs(ctx context.Context) ([]*apiv1.ModelConfig, error)
@@ -603,6 +604,13 @@ func (s *Service) titlerChat(ctx context.Context, c Controller) (string, error) 
 // GenerateAgent drafts or refines an Agent setup (with EgressPolicy and RemoteMCPServers) using the user's
 // separate "Agent generator" chat on the titler agent, sharing MaxConcurrent and GC/rotation with titling.
 func (s *Service) GenerateAgent(ctx context.Context, user identity.User, req GenerateRequest) (GenerateResult, error) {
+	return s.GenerateAgentStream(ctx, user, req, nil)
+}
+
+// GenerateAgentStream is GenerateAgent with live progress events emitted to onEvent (when non-nil).
+// Pre-flight checks (leader, user binding, per-user busy) return before any event is emitted so HTTP
+// handlers can still return proper JSON problem status codes.
+func (s *Service) GenerateAgentStream(ctx context.Context, user identity.User, req GenerateRequest, onEvent func(GenEvent)) (GenerateResult, error) {
 	if !s.Leader() {
 		return GenerateResult{}, ErrNotLeader
 	}
@@ -634,12 +642,23 @@ func (s *Service) GenerateAgent(ctx context.Context, user identity.User, req Gen
 		s.mu.Unlock()
 	}()
 
+	emit := func(ev GenEvent) {
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+
 	select {
 	case s.sem <- struct{}{}:
-	case <-ctx.Done():
-		return GenerateResult{}, ctx.Err()
-	case <-s.ctx.Done():
-		return GenerateResult{}, ErrNotLeader
+	default:
+		emit(GenEvent{Type: "status", Phase: "queued", Message: "Waiting for a free slot…"})
+		select {
+		case s.sem <- struct{}{}:
+		case <-ctx.Done():
+			return GenerateResult{}, ctx.Err()
+		case <-s.ctx.Done():
+			return GenerateResult{}, ErrNotLeader
+		}
 	}
 	s.mu.Lock()
 	if !s.leader {
@@ -664,7 +683,7 @@ func (s *Service) GenerateAgent(ctx context.Context, user identity.User, req Gen
 	stopCancel := context.AfterFunc(s.ctx, cancel)
 	defer stopCancel()
 
-	res, err := s.runGen(tctx, c, req)
+	res, err := s.runGen(tctx, c, req, emit)
 	metrics.AgentGenDuration.Observe(time.Since(start).Seconds())
 	s.mu.Lock()
 	if err != nil {
@@ -676,13 +695,15 @@ func (s *Service) GenerateAgent(ctx context.Context, user identity.User, req Gen
 	return res, err
 }
 
-func (s *Service) runGen(ctx context.Context, c Controller, req GenerateRequest) (GenerateResult, error) {
+func (s *Service) runGen(ctx context.Context, c Controller, req GenerateRequest, emit func(GenEvent)) (GenerateResult, error) {
+	emit(GenEvent{Type: "prompt", Text: cut(strings.TrimSpace(req.Prompt), maxPromptChars)})
+	emit(GenEvent{Type: "status", Phase: "inventory", Message: "Reading cluster inventory…"})
 	inv, err := s.loadInventory(ctx, c)
 	if err != nil {
 		return GenerateResult{}, err
 	}
 	prompt := BuildAgentGenPrompt(req, inv)
-	reply, err := s.askGen(ctx, c, prompt)
+	reply, err := s.askGen(ctx, c, prompt, emit)
 	if err != nil {
 		s.log.Warn("agent generator turn", "err", err)
 		return GenerateResult{}, err
@@ -776,23 +797,35 @@ func (s *Service) loadInventory(ctx context.Context, c Controller) (Inventory, e
 	return inv, nil
 }
 
-func (s *Service) askGen(ctx context.Context, c Controller, prompt string) (string, error) {
+func (s *Service) askGen(ctx context.Context, c Controller, prompt string, emit func(GenEvent)) (string, error) {
 	chat, err := s.genChat(ctx, c)
 	if err != nil {
 		return "", err
 	}
-	resp, err := c.Send(ctx, s.opt.Agent, chat, newID(), prompt)
+	emit(GenEvent{Type: "session", Chat: chat, Phase: "session", Message: "Starting generator turn…"})
+	var msgReply string
+	task, err := c.SendStream(ctx, s.opt.Agent, chat, newID(), prompt, func(resp *a2apb.StreamResponse) {
+		if m := resp.GetMessage(); m != nil {
+			if t := partsText(m.GetParts()); t != "" {
+				msgReply = t
+				emit(GenEvent{Type: "text", ArtifactID: "msg", Text: t, Append: false})
+			}
+		}
+		for _, ev := range eventsFromA2AFrame(resp) {
+			emit(ev)
+		}
+	})
 	var reply string
 	if err == nil {
-		if t := resp.GetTask(); t != nil {
-			switch t.GetStatus().GetState() {
+		if task != nil {
+			switch task.GetStatus().GetState() {
 			case a2apb.TaskState_TASK_STATE_COMPLETED:
-				reply = ReplyText(t)
+				reply = ReplyText(task)
 			default:
-				err = fmt.Errorf("the generator's turn ended %s", t.GetStatus().GetState())
+				err = fmt.Errorf("the generator's turn ended %s", task.GetStatus().GetState())
 			}
-		} else if m := resp.GetMessage(); m != nil {
-			reply = partsText(m.GetParts())
+		} else if msgReply != "" {
+			reply = msgReply
 		} else {
 			err = errors.New("the generator sent no reply")
 		}

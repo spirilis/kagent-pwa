@@ -1,10 +1,9 @@
 // AI agent generator: describe an agent in plain English, review and refine the drafted
 // Agent CRD + RemoteMCPServer connections (and new ones if an MCP URL was given) + EgressPolicy,
 // fill in any credentials, and create all resources in one click.
-import { useMutation } from '@tanstack/react-query'
-import { useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { api, errorText, useAppNamespace, useInfo } from '../../api'
+import { api, errorText, useAppNamespace, useInfo, type GenEvent } from '../../api'
 import { Cross, Plus } from '../../components/Icons'
 import { TopBar, useShell } from '../../components/Layout'
 import { useWrite } from '../../hooks'
@@ -13,6 +12,7 @@ import { usePolicies, type PolicyDraft } from '../egress/egress'
 import { BindingsEditor } from '../tools/BindingsEditor'
 import { Problem } from '../tools/ServerNewPage'
 import { headerSecretName, isRemoteMcp, splitRef, useToolServers, type HeaderDraft } from '../tools/tools'
+import { GeneratorFeedDialog } from './GeneratorFeedDialog'
 import { firstModel, useHarnesses, useModelConfigs } from './create'
 import {
   buildCreatePayload,
@@ -45,22 +45,91 @@ export function AgentGeneratePage() {
   const [editor, setEditor] = useState<GeneratorEditorState | null>(null)
   const [tried, setTried] = useState(false)
 
-  const generate = useMutation({
-    mutationFn: (vars: { prompt: string; current: GeneratorEditorState | null }) =>
-      api.generateAgent({
-        prompt: vars.prompt,
-        ...(vars.current ? { draft: editorStateToDraft(vars.current) } : {}),
-      }),
-    onSuccess: (res, vars) => {
-      const next = draftToEditorState(res.draft, res.warnings ?? [], ns, manualEnabled)
-      setEditor(vars.current ? mergePreservedSecrets(next, vars.current) : next)
-      setTried(false)
-      if (vars.current) {
-        setRefineText('')
-        toast('Draft updated')
-      }
-    },
-  })
+  const [feedOpen, setFeedOpen] = useState(false)
+  const [feedMode, setFeedMode] = useState<'generate' | 'refine'>('generate')
+  const [feedRunning, setFeedRunning] = useState(false)
+  const [feedPrompt, setFeedPrompt] = useState('')
+  const [feedEvents, setFeedEvents] = useState<GenEvent[]>([])
+  const [feedError, setFeedError] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const lastReqRef = useRef<{ prompt: string; current: GeneratorEditorState | null } | null>(null)
+
+  useEffect(() => () => { abortRef.current?.abort() }, [])
+
+  const runGenerate = (reqPrompt: string, current: GeneratorEditorState | null) => {
+    abortRef.current?.abort()
+    const ac = new AbortController()
+    abortRef.current = ac
+    lastReqRef.current = { prompt: reqPrompt, current }
+    setFeedMode(current ? 'refine' : 'generate')
+    setFeedPrompt(reqPrompt)
+    setFeedEvents([])
+    setFeedError(null)
+    setFeedRunning(true)
+    setFeedOpen(true)
+
+    api.generateAgentStream(
+      {
+        prompt: reqPrompt,
+        ...(current ? { draft: editorStateToDraft(current) } : {}),
+      },
+      (ev) => {
+        if (ac.signal.aborted) return
+        setFeedEvents((cur) => [...cur, ev])
+      },
+      ac.signal,
+    ).then(
+      (res) => {
+        if (ac.signal.aborted) return
+        const next = draftToEditorState(res.draft, res.warnings ?? [], ns, manualEnabled)
+        setEditor(current ? mergePreservedSecrets(next, current) : next)
+        setTried(false)
+        setFeedRunning(false)
+        setFeedOpen(false)
+        if (current) {
+          setRefineText('')
+          toast('Draft updated')
+        }
+      },
+      (err) => {
+        if (ac.signal.aborted) return
+        setFeedRunning(false)
+        setFeedError(errorText(err))
+      },
+    )
+  }
+
+  const cancelFeed = () => {
+    abortRef.current?.abort()
+    abortRef.current = null
+    setFeedRunning(false)
+    setFeedOpen(false)
+  }
+
+  const closeFeed = () => {
+    setFeedOpen(false)
+    setFeedError(null)
+  }
+
+  const retryFeed = () => {
+    const last = lastReqRef.current
+    if (last) runGenerate(last.prompt, last.current)
+  }
+
+  const feedDialog = (
+    <GeneratorFeedDialog
+      open={feedOpen}
+      mode={feedMode}
+      running={feedRunning}
+      titlerAgent={info?.titlerAgent}
+      promptText={feedPrompt}
+      events={feedEvents}
+      error={feedError}
+      onCancel={cancelFeed}
+      onClose={closeFeed}
+      onRetry={retryFeed}
+    />
+  )
 
   const create = useWrite((payload: ReturnType<typeof buildCreatePayload>) => api.createAgent(payload))
 
@@ -97,7 +166,7 @@ export function AgentGeneratePage() {
             e.preventDefault()
             const trimmed = prompt.trim()
             if (!trimmed) return toast('Describe what the agent should do first')
-            generate.mutate({ prompt: trimmed, current: null })
+            runGenerate(trimmed, null)
           }}
         >
           <div className="field">
@@ -109,16 +178,16 @@ export function AgentGeneratePage() {
               maxLength={8000}
               placeholder="e.g. An on-call assistant using grafana-mcp and a custom MCP at https://mcp.docs.example.com/mcp, allowed to call https://api.docs.example.com with a Bearer API token."
               value={prompt}
-              disabled={generate.isPending}
+              disabled={feedRunning}
               onChange={(e) => setPrompt(e.target.value)}
             />
           </div>
-          {generate.error && <p className="error" role="alert">{errorText(generate.error)}</p>}
-          <button type="submit" className="btn btn-ink btn-block" disabled={generate.isPending || !prompt.trim()}>
-            {generate.isPending ? 'Generating…' : 'Generate draft'}
+          <button type="submit" className="btn btn-ink btn-block" disabled={feedRunning || !prompt.trim()}>
+            {feedRunning ? 'Generating…' : 'Generate draft'}
           </button>
           <Link className="btn btn-block" to="/chats/new-agent">Set up manually instead</Link>
         </form>
+        {feedDialog}
       </>
     )
   }
@@ -137,7 +206,7 @@ export function AgentGeneratePage() {
   const problems = generatorProblems(editor, model, existingServerNames)
   const shownAgent = tried ? problems.agent : {}
   const shownPolicy = tried ? problems.policy : undefined
-  const busy = generate.isPending || create.isPending
+  const busy = feedRunning || create.isPending
 
   const ruleNoteEntries = editor.policy.destinations.flatMap((d) =>
     d.rules.filter((r) => editor.ruleNotes[r.id]).map((r) => ({ id: r.id, origin: d.origin, header: r.header, note: editor.ruleNotes[r.id] })),
@@ -171,7 +240,7 @@ export function AgentGeneratePage() {
             e.preventDefault()
             const trimmed = refineText.trim()
             if (!trimmed || busy) return
-            generate.mutate({ prompt: trimmed, current: editor })
+            runGenerate(trimmed, editor)
           }}
         >
           <label htmlFor="gen-refine-input" className="label">Refine with AI</label>
@@ -185,10 +254,9 @@ export function AgentGeneratePage() {
               onChange={(e) => setRefineText(e.target.value)}
             />
             <button type="submit" className="btn btn-ink" disabled={busy || !refineText.trim()}>
-              {generate.isPending ? 'Refining…' : 'Refine'}
+              {feedRunning ? 'Refining…' : 'Refine'}
             </button>
           </div>
-          {generate.error && <p className="error" role="alert">{errorText(generate.error)}</p>}
         </form>
       </div>
 
@@ -422,7 +490,7 @@ export function AgentGeneratePage() {
             setEditor(null)
             setTried(false)
             setRefineText('')
-            generate.reset()
+            setFeedError(null)
           }}
         >
           Start over
@@ -433,6 +501,7 @@ export function AgentGeneratePage() {
           <pre className="gen-preview">{buildPreviewJson({ ...editor, policy: effectivePolicy }, model)}</pre>
         </details>
       </form>
+      {feedDialog}
     </>
   )
 }

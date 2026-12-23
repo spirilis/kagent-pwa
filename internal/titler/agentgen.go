@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 )
 
 // GenChatName is the name of every AI agent generator chat on the titler agent.
@@ -41,6 +43,139 @@ type GenerateRequest struct {
 type GenerateResult struct {
 	Draft    AgentDraft `json:"draft"`
 	Warnings []string   `json:"warnings,omitempty"`
+}
+
+// GenEvent is one progress event streamed over SSE during agent generation or refinement.
+type GenEvent struct {
+	Type       string          `json:"type"`
+	Phase      string          `json:"phase,omitempty"`
+	Message    string          `json:"message,omitempty"`
+	Chat       string          `json:"chat,omitempty"`
+	ArtifactID string          `json:"artifactId,omitempty"`
+	Text       string          `json:"text,omitempty"`
+	Append     bool            `json:"append,omitempty"`
+	ID         string          `json:"id,omitempty"`
+	Name       string          `json:"name,omitempty"`
+	Args       any             `json:"args,omitempty"`
+	Response   any             `json:"response,omitempty"`
+	IsError    bool            `json:"isError,omitempty"`
+	Result     *GenerateResult `json:"result,omitempty"`
+	Code       string          `json:"code,omitempty"`
+	Detail     string          `json:"detail,omitempty"`
+}
+
+const a2aPartTypeKey = "kagent.dev/a2a/part-type"
+
+func eventsFromA2AFrame(resp *a2apb.StreamResponse) []GenEvent {
+	if resp == nil {
+		return nil
+	}
+	if su := resp.GetStatusUpdate(); su != nil {
+		st := su.GetStatus()
+		phase := taskStatePhase(st.GetState())
+		msg := strings.TrimSpace(partsText(st.GetMessage().GetParts()))
+		return []GenEvent{{Type: "status", Phase: phase, Message: msg}}
+	}
+	if au := resp.GetArtifactUpdate(); au != nil {
+		art := au.GetArtifact()
+		if art == nil {
+			return nil
+		}
+		artID := art.GetArtifactId()
+		appendMode := au.GetAppend()
+		var out []GenEvent
+		textEmitted := false
+		for _, p := range art.GetParts() {
+			if p == nil {
+				continue
+			}
+			partType := ""
+			if md := p.GetMetadata(); md != nil {
+				if v, ok := md.GetFields()[a2aPartTypeKey]; ok {
+					partType = v.GetStringValue()
+				}
+			}
+			switch partType {
+			case "function_call":
+				if m, ok := p.GetData().AsInterface().(map[string]any); ok {
+					out = append(out, GenEvent{
+						Type: "tool_call",
+						ID:   strField(m, "id"),
+						Name: strField(m, "name"),
+						Args: m["args"],
+					})
+					continue
+				}
+			case "function_response":
+				if m, ok := p.GetData().AsInterface().(map[string]any); ok {
+					res := m["response"]
+					out = append(out, GenEvent{
+						Type:     "tool_result",
+						ID:       strField(m, "id"),
+						Name:     strField(m, "name"),
+						Response: res,
+						IsError:  toolResponseIsError(res),
+					})
+					continue
+				}
+			}
+			if t := p.GetText(); t != "" {
+				out = append(out, GenEvent{
+					Type:       "text",
+					ArtifactID: artID,
+					Text:       t,
+					Append:     appendMode || textEmitted,
+				})
+				textEmitted = true
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func taskStatePhase(st a2apb.TaskState) string {
+	switch st {
+	case a2apb.TaskState_TASK_STATE_SUBMITTED:
+		return "submitted"
+	case a2apb.TaskState_TASK_STATE_WORKING:
+		return "working"
+	case a2apb.TaskState_TASK_STATE_COMPLETED:
+		return "completed"
+	case a2apb.TaskState_TASK_STATE_FAILED:
+		return "failed"
+	case a2apb.TaskState_TASK_STATE_CANCELED:
+		return "canceled"
+	case a2apb.TaskState_TASK_STATE_REJECTED:
+		return "rejected"
+	case a2apb.TaskState_TASK_STATE_INPUT_REQUIRED:
+		return "input_required"
+	case a2apb.TaskState_TASK_STATE_AUTH_REQUIRED:
+		return "auth_required"
+	default:
+		return ""
+	}
+}
+
+func strField(m map[string]any, key string) string {
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func toolResponseIsError(res any) bool {
+	m, ok := res.(map[string]any)
+	if !ok {
+		return false
+	}
+	if isErr, ok := m["isError"].(bool); ok && isErr {
+		return true
+	}
+	if errMsg, ok := m["error"].(string); ok && strings.TrimSpace(errMsg) != "" {
+		return true
+	}
+	return false
 }
 
 // AgentDraft is the structured agent setup returned by the AI generator and passed back on refinement.

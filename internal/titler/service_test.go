@@ -13,6 +13,7 @@ import (
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/spirilis/kagent-pwa/internal/controller"
 	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
@@ -182,6 +183,72 @@ func (u fakeUser) Send(ctx context.Context, _ controller.Ref, chat, msgID, text 
 	s.tasks = append(s.tasks, t)
 	u.f.mu.Unlock()
 	return &a2apb.SendMessageResponse{Payload: &a2apb.SendMessageResponse_Task{Task: t}}, nil
+}
+func (u fakeUser) SendStream(ctx context.Context, agent controller.Ref, chat, msgID, text string, onFrame func(*a2apb.StreamResponse)) (*a2apb.Task, error) {
+	resp, err := u.Send(ctx, agent, chat, msgID, text)
+	if err != nil {
+		return nil, err
+	}
+	t := resp.GetTask()
+	if onFrame != nil {
+		onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_StatusUpdate{
+			StatusUpdate: &a2apb.TaskStatusUpdateEvent{
+				TaskId: t.GetId(), ContextId: chat,
+				Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_WORKING},
+			},
+		}})
+		if strings.Contains(text, "<agent-gen>") {
+			callData, _ := structpb.NewStruct(map[string]any{
+				"id": "call-1", "name": "WebSearch", "args": map[string]any{"query": "example.com"},
+			})
+			resData, _ := structpb.NewStruct(map[string]any{
+				"id": "call-1", "name": "WebSearch", "response": map[string]any{"results": []any{"https://www.example.com"}},
+			})
+			callMeta, _ := structpb.NewStruct(map[string]any{a2aPartTypeKey: "function_call"})
+			resMeta, _ := structpb.NewStruct(map[string]any{a2aPartTypeKey: "function_response"})
+			onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_ArtifactUpdate{
+				ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
+					TaskId: t.GetId(), ContextId: chat,
+					Artifact: &a2apb.Artifact{
+						ArtifactId: "tool-1",
+						Parts:      []*a2apb.Part{{Content: &a2apb.Part_Data{Data: structpb.NewStructValue(callData)}, Metadata: callMeta}},
+					},
+				},
+			}})
+			onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_ArtifactUpdate{
+				ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
+					TaskId: t.GetId(), ContextId: chat,
+					Artifact: &a2apb.Artifact{
+						ArtifactId: "tool-2",
+						Parts:      []*a2apb.Part{{Content: &a2apb.Part_Data{Data: structpb.NewStructValue(resData)}, Metadata: resMeta}},
+					},
+				},
+			}})
+		}
+		reply := ReplyText(t)
+		if reply != "" {
+			mid := len(reply) / 2
+			onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_ArtifactUpdate{
+				ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
+					TaskId: t.GetId(), ContextId: chat, Append: false,
+					Artifact: &a2apb.Artifact{ArtifactId: "reply-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: reply[:mid]}}}},
+				},
+			}})
+			onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_ArtifactUpdate{
+				ArtifactUpdate: &a2apb.TaskArtifactUpdateEvent{
+					TaskId: t.GetId(), ContextId: chat, Append: true,
+					Artifact: &a2apb.Artifact{ArtifactId: "reply-1", Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: reply[mid:]}}}},
+				},
+			}})
+		}
+		onFrame(&a2apb.StreamResponse{Payload: &a2apb.StreamResponse_StatusUpdate{
+			StatusUpdate: &a2apb.TaskStatusUpdateEvent{
+				TaskId: t.GetId(), ContextId: chat,
+				Status: &a2apb.TaskStatus{State: a2apb.TaskState_TASK_STATE_COMPLETED},
+			},
+		}})
+	}
+	return t, nil
 }
 func (u fakeUser) ListToolServers(context.Context) ([]*apiv1.ToolServer, error) {
 	return []*apiv1.ToolServer{{

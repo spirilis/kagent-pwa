@@ -1201,3 +1201,11 @@ Deployed 0.1.43 on linode with `upgr.sh 0.1.43` (rev 46): pod `kagent-pwa-649868
 `/healthz` (`version: 0.1.43`), `/api/v1/info` (`titlerAgent: kagent-pwa-titler`), and `/ui/` all 200.
 `Agent/kagent-pwa-titler` updated to generation 5 (`observedGeneration: 5`, `Ready=True`, revision `b0440a81…`)
 with `WebSearch` allowed in `<agent-gen>` and tools forbidden in `<chat>` (no `egressPolicyRefs`).
+
+## Live generator chat feed dialog (0.1.44)
+- [x] `internal/controller/controller.go`: add `SendStream` using `SendStreamingMessage` (with `GetTask` fallback on EOF and best-effort `CancelTask` on cancel).
+- [x] `internal/titler/agentgen.go`, `service.go`: add `GenEvent`, `eventsFromA2AFrame`, and `GenerateAgentStream` (pre-flight checks before emitting any event).
+- [x] `internal/httpapi/titles.go`: content-negotiate `Accept: text/event-stream` on `POST /api/v1/agents/generate` with lazy SSE start, 15s keepalive, and `FlushInterval: -1` on leader forwarding.
+- [x] `web/src/api.ts`, `GeneratorFeedDialog.tsx`, `AgentGeneratePage.tsx`, `app.css`: 90% overlay `<dialog>` showing live prompt, status, expandable tool calls, and streamed reply text, bypassing `watched()` so `.net-slow` never fires during generation or refinement.
+- [x] `web/e2e/fake-controller/a2a.ts`, `smoke.mjs`, `charts/kagent-pwa/Chart.yaml` (`0.1.44`), `README.md`.
+- [x] Verified: `go test -race ./internal/titler ./internal/httpapi ./internal/metrics`, `make test vet`, `fake:typecheck`, `vite build`, `helm lint --strict`, and `make ui-test` (`all passed`, 0 console errors); inspected `phone-agent-gen-feed.png`.

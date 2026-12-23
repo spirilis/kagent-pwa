@@ -268,3 +268,49 @@ func TestGenerateAgentRotatesBySizeAndCleansBothChats(t *testing.T) {
 		t.Errorf("after losing lead: %v, want ErrNotLeader", err)
 	}
 }
+
+func TestGenerateAgentStreamEmitsLiveEvents(t *testing.T) {
+	f := newFake()
+	f.reply = func(prompt string) string {
+		if strings.Contains(prompt, "<agent-gen>") {
+			return `{"summary":"ok","name":"stream-bot","description":"d","harness":"k8s-agent","modelConfig":"default-model-config","systemPrompt":"p"}`
+		}
+		return "Title"
+	}
+	svc := newService(t, f, Options{MaxConcurrent: 2})
+	var events []GenEvent
+	res, err := svc.GenerateAgentStream(context.Background(), user("alice"), GenerateRequest{Prompt: "build stream bot"}, func(ev GenEvent) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res.Draft.Name != "stream-bot" {
+		t.Fatalf("draft name = %q, want stream-bot", res.Draft.Name)
+	}
+	seen := map[string]bool{}
+	var streamedText strings.Builder
+	for _, ev := range events {
+		seen[ev.Type] = true
+		if ev.Type == "tool_call" && ev.Name != "WebSearch" {
+			t.Errorf("tool_call name = %q, want WebSearch", ev.Name)
+		}
+		if ev.Type == "tool_result" && (ev.Name != "WebSearch" || ev.IsError) {
+			t.Errorf("tool_result = %+v", ev)
+		}
+		if ev.Type == "text" {
+			if !ev.Append {
+				streamedText.Reset()
+			}
+			streamedText.WriteString(ev.Text)
+		}
+	}
+	for _, want := range []string{"prompt", "status", "session", "tool_call", "tool_result", "text"} {
+		if !seen[want] {
+			t.Errorf("missing event type %q in %+v", want, events)
+		}
+	}
+	if !strings.Contains(streamedText.String(), `"stream-bot"`) {
+		t.Errorf("streamed text = %q", streamedText.String())
+	}
+}

@@ -171,6 +171,16 @@ export interface GenerateAgentResponse {
   warnings?: string[]
 }
 
+export type GenEvent =
+  | { type: 'prompt'; text: string }
+  | { type: 'status'; phase?: string; message?: string }
+  | { type: 'session'; chat?: string; phase?: string; message?: string }
+  | { type: 'tool_call'; id?: string; name?: string; args?: unknown }
+  | { type: 'tool_result'; id?: string; name?: string; response?: unknown; isError?: boolean }
+  | { type: 'text'; artifactId?: string; text: string; append?: boolean }
+  | { type: 'result'; result: GenerateAgentResponse }
+  | { type: 'error'; code?: string; detail?: string }
+
 /** auth.kagent.dev/User: who the server says you are. */
 export interface User {
   apiGroup: 'auth.kagent.dev'
@@ -224,6 +234,83 @@ export async function getInfo(): Promise<Info> {
   return res.json()
 }
 
+async function generateAgentStream(
+  req: GenerateAgentRequest,
+  onEvent: (ev: GenEvent) => void,
+  signal?: AbortSignal,
+): Promise<GenerateAgentResponse> {
+  // Call authorizedFetch directly so watched() never raises the "Waiting for the server…" banner.
+  const res = await authorizedFetch('/api/v1/agents/generate', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+    },
+    body: JSON.stringify(req),
+    signal,
+  })
+  if (!res.ok) throw await failure(res)
+  const ct = res.headers.get('content-type') ?? ''
+  if (ct.includes('application/json')) {
+    return (await res.json()) as GenerateAgentResponse
+  }
+  if (!res.body) throw new ApiError(502, 'Empty stream from generator')
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let finalResult: GenerateAgentResponse | undefined
+
+  const handleChunk = (block: string) => {
+    const lines = block.split('\n')
+    const dataLines: string[] = []
+    for (const line of lines) {
+      if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+    }
+    if (!dataLines.length) return
+    const raw = dataLines.join('\n')
+    let ev: GenEvent
+    try {
+      ev = JSON.parse(raw) as GenEvent
+    } catch {
+      return
+    }
+    if (ev.type === 'error') {
+      throw new ApiError(502, ev.detail || 'Agent generation failed', {
+        status: 502,
+        code: ev.code || 'generator_error',
+        title: 'Agent generation failed',
+        detail: ev.detail,
+      })
+    }
+    if (ev.type === 'result') {
+      finalResult = ev.result
+    }
+    onEvent(ev)
+  }
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true }).replaceAll('\r\n', '\n')
+      let sep = buf.indexOf('\n\n')
+      while (sep >= 0) {
+        const block = buf.slice(0, sep)
+        buf = buf.slice(sep + 2)
+        if (block.trim()) handleChunk(block)
+        sep = buf.indexOf('\n\n')
+      }
+    }
+    buf += decoder.decode().replaceAll('\r\n', '\n')
+    if (buf.trim()) handleChunk(buf)
+  } finally {
+    reader.releaseLock()
+  }
+
+  if (!finalResult) throw new ApiError(502, 'The generator stream ended before returning a draft')
+  return finalResult
+}
+
 export const api = {
   whoami: () => call<WhoAmI>('GET', '/api/v1/whoami'),
   /** `namespace` is the policy's: the server answers only for its own, the app's. */
@@ -231,6 +318,7 @@ export const api = {
     call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}?namespace=${encodeURIComponent(namespace)}`),
   createAgent: (agent: NewAgent) => call<CreatedAgent>('POST', '/api/v1/agents', agent),
   generateAgent: (req: GenerateAgentRequest) => call<GenerateAgentResponse>('POST', '/api/v1/agents/generate', req),
+  generateAgentStream,
   credentialProviders: () => call<{ names: string[] }>('GET', '/api/v1/credential-providers'),
   /** keys: every key the policy's typed-in rules use (others are removed); values: only new or changed ones. */
   putEgressSecret: (policy: string, namespace: string, keys: string[], values: Record<string, string>) =>

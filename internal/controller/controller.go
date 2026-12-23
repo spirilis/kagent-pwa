@@ -11,8 +11,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	a2apb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc"
@@ -224,6 +226,86 @@ func (u *User) Send(ctx context.Context, agent Ref, chat, messageID, text string
 			Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: text}}},
 		},
 	})
+}
+
+// SendStream runs one turn in chat using SendStreamingMessage, passing each frame to onFrame as it arrives.
+// If ctx ends while a task is in flight, it sends a best-effort CancelTask before returning the error.
+func (u *User) SendStream(ctx context.Context, agent Ref, chat, messageID, text string, onFrame func(*a2apb.StreamResponse)) (*a2apb.Task, error) {
+	outCtx, err := u.ctx(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	stream, err := u.c.a2a.SendStreamingMessage(outCtx, &a2apb.SendMessageRequest{
+		Tenant: agent.Tenant(),
+		Message: &a2apb.Message{
+			MessageId: messageID, ContextId: chat, Role: a2apb.Role_ROLE_USER,
+			Parts: []*a2apb.Part{{Content: &a2apb.Part_Text{Text: text}}},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var taskID string
+	var lastTask *a2apb.Task
+	for {
+		resp, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if ctx.Err() != nil && taskID != "" {
+				cctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				if mctx, merr := u.ctx(cctx, true); merr == nil {
+					_, _ = u.c.a2a.CancelTask(mctx, &a2apb.CancelTaskRequest{Tenant: agent.Tenant(), Id: taskID})
+				}
+				cancel()
+			}
+			return nil, err
+		}
+		if t := resp.GetTask(); t != nil {
+			lastTask = t
+			if t.GetId() != "" {
+				taskID = t.GetId()
+			}
+		} else if su := resp.GetStatusUpdate(); su != nil && su.GetTaskId() != "" {
+			taskID = su.GetTaskId()
+		} else if au := resp.GetArtifactUpdate(); au != nil && au.GetTaskId() != "" {
+			taskID = au.GetTaskId()
+		} else if m := resp.GetMessage(); m != nil && m.GetTaskId() != "" {
+			taskID = m.GetTaskId()
+		}
+		if onFrame != nil {
+			onFrame(resp)
+		}
+	}
+	if lastTask != nil && isTerminalTaskState(lastTask.GetStatus().GetState()) {
+		return lastTask, nil
+	}
+	if taskID != "" {
+		t, err := u.c.a2a.GetTask(outCtx, &a2apb.GetTaskRequest{Tenant: agent.Tenant(), Id: taskID})
+		if err == nil {
+			return t, nil
+		}
+		if lastTask != nil {
+			return lastTask, nil
+		}
+		return nil, err
+	}
+	if lastTask != nil {
+		return lastTask, nil
+	}
+	return nil, errors.New("controller: streaming turn ended with no task")
+}
+
+func isTerminalTaskState(s a2apb.TaskState) bool {
+	switch s {
+	case a2apb.TaskState_TASK_STATE_COMPLETED,
+		a2apb.TaskState_TASK_STATE_FAILED,
+		a2apb.TaskState_TASK_STATE_CANCELED,
+		a2apb.TaskState_TASK_STATE_REJECTED:
+		return true
+	}
+	return false
 }
 
 func ptr[T any](v T) *T { return &v }

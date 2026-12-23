@@ -79,6 +79,22 @@ func (f *fakeTitler) GenerateAgent(_ context.Context, u identity.User, req title
 	return titler.GenerateResult{Draft: titler.AgentDraft{Name: "gen-bot", Summary: "Generated"}}, nil
 }
 
+func (f *fakeTitler) GenerateAgentStream(ctx context.Context, u identity.User, req titler.GenerateRequest, onEvent func(titler.GenEvent)) (titler.GenerateResult, error) {
+	if req.Prompt == "busy" {
+		f.mu.Lock()
+		f.users = append(f.users, u.Name)
+		f.mu.Unlock()
+		return titler.GenerateResult{}, titler.ErrGenBusy
+	}
+	if onEvent != nil {
+		onEvent(titler.GenEvent{Type: "prompt", Text: req.Prompt})
+		onEvent(titler.GenEvent{Type: "status", Phase: "working"})
+		onEvent(titler.GenEvent{Type: "tool_call", ID: "c1", Name: "WebSearch", Args: map[string]any{"query": "test"}})
+		onEvent(titler.GenEvent{Type: "tool_result", ID: "c1", Name: "WebSearch", Response: map[string]any{"ok": true}})
+	}
+	return f.GenerateAgent(ctx, u, req)
+}
+
 type leaderAt struct {
 	self bool
 	ip   string
@@ -194,6 +210,46 @@ func TestGenerateAgentRouteAndForwarding(t *testing.T) {
 	info.ip = ""
 	if rec := do(fh, "POST", "/api/v1/agents/generate", ftok, nil, `{"prompt":"make a bot"}`); rec.Code != 503 {
 		t.Errorf("no leader gen = %d", rec.Code)
+	}
+}
+
+func TestGenerateAgentSSEAndFollowerProxy(t *testing.T) {
+	h, _ := newServerWith(t, upstream.ModeTrustedProxy, Server{Titler: &fakeTitler{}, TitlerAgent: "chat-titler"})
+	tok, _ := login(t, h, "alice", pw)
+	sseHdr := map[string]string{"Accept": "text/event-stream"}
+
+	// Direct SSE success.
+	rec := do(h, "POST", "/api/v1/agents/generate", tok, sseHdr, `{"prompt":"make a bot"}`)
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE direct = %d ct=%q body=%s", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{`"type":"prompt"`, `"type":"tool_call"`, `"WebSearch"`, `"type":"result"`, `"gen-bot"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("SSE body missing %q: %s", want, body)
+		}
+	}
+
+	// Pre-flight busy returns 409 JSON problem even with Accept: text/event-stream.
+	recBusy := do(h, "POST", "/api/v1/agents/generate", tok, sseHdr, `{"prompt":"busy"}`)
+	if recBusy.Code != 409 || !strings.HasPrefix(recBusy.Header().Get("Content-Type"), "application/problem+json") {
+		t.Errorf("SSE busy = %d ct=%q body=%s", recBusy.Code, recBusy.Header().Get("Content-Type"), recBusy.Body.String())
+	}
+
+	// Error after stream starts emits an error event.
+	recBad := do(h, "POST", "/api/v1/agents/generate", tok, sseHdr, `{"prompt":"bad"}`)
+	if recBad.Code != 200 || !strings.Contains(recBad.Body.String(), `"type":"error"`) || !strings.Contains(recBad.Body.String(), `"code":"bad_reply"`) {
+		t.Errorf("SSE mid-stream error = %d body=%s", recBad.Code, recBad.Body.String())
+	}
+
+	// Forwarded SSE through follower replica.
+	fh, leader, mine, ftok, _ := replicas(t)
+	recFwd := do(fh, "POST", "/api/v1/agents/generate", ftok, sseHdr, `{"prompt":"make a bot"}`)
+	if recFwd.Code != 200 || !strings.HasPrefix(recFwd.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE forwarded = %d ct=%q body=%s", recFwd.Code, recFwd.Header().Get("Content-Type"), recFwd.Body.String())
+	}
+	if !strings.Contains(recFwd.Body.String(), `"type":"result"`) || len(leader.users) != 1 || len(mine.users) != 0 {
+		t.Errorf("SSE forwarded body=%s leader=%v follower=%v", recFwd.Body.String(), leader.users, mine.users)
 	}
 }
 

@@ -476,3 +476,16 @@ select.input { appearance: auto; }
 .gen-refine-row .input { flex: 1; min-width: 0; }
 .gen-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
 .gen-preview { max-height: 50dvh; overflow: auto; }
+
+/* Live generator chat feed dialog (pages/agents/GeneratorFeedDialog.tsx). */
+.gen-feed-dialog { width: 90vw; max-width: 780px; height: 90dvh; max-height: 90dvh; }
+.gen-feed-head-meta { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.gen-feed-body { gap: 12px; }
+.gen-feed-prompt { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gen-feed-status { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted); overflow-wrap: anywhere; }
+.gen-feed-stream { max-width: 100%; width: 100%; min-width: 0; }
+.gen-feed-pre { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--code-bg); color: var(--code-text); font-family: var(--mono); font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; overflow-x: auto; }
+.gen-feed-error { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 2px solid var(--danger-border); border-radius: 12px; background: var(--surface-2); }
+.gen-feed-error .error { margin: 0; }
+.gen-feed-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+.gen-feed-foot { flex: none; padding: 10px 18px 14px; border-top: 1.5px solid var(--rule); background: var(--surface); }

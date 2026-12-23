@@ -232,7 +232,9 @@ outstanding, pauses while the tab is hidden, and swaps the title in place when i
   description it drafts an individual Agent CRD (`spec.template.inline`), connects existing RemoteMCPServers (and
   proposes new ones when the prompt includes an MCP URL), and builds an EgressPolicy. A dedicated review/refine
   screen lets you tweak every field, enter any credentials (never sent back to the LLM on refinement), run follow-up
-  refinements, and create all resources in one click (`POST /api/v1/agents/generate` drafts/refines;
+  refinements, and create all resources in one click (`POST /api/v1/agents/generate` drafts/refines, streaming live
+  chat progress — prompt, status phases, expandable tool calls like `WebSearch`, and output text — over SSE when
+  `Accept: text/event-stream` is sent into a 90% overlay dialog instead of the slow-server banner;
   `POST /api/v1/agents` accepts optional `mcpServers` and rolls back created MCP servers and the egress policy if a
   later step fails). Generator turns run in a separate `"Agent generator"` chat per user on the titler agent so they
   run concurrently with `"Chat titles"`, while sharing `titler.maxConcurrent`, rotation (by `titler.rotateAfter` turns

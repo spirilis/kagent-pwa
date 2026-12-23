@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/spirilis/kagent-pwa/internal/identity"
@@ -24,6 +26,7 @@ type Titler interface {
 	Status(user identity.User, chats []string) map[string]titler.Stat
 	Stats() titler.Stats
 	GenerateAgent(ctx context.Context, user identity.User, req titler.GenerateRequest) (titler.GenerateResult, error)
+	GenerateAgentStream(ctx context.Context, user identity.User, req titler.GenerateRequest, onEvent func(titler.GenEvent)) (titler.GenerateResult, error)
 }
 
 // LeaderInfo says which replica works titles (*leader.Elector). nil: this one.
@@ -102,6 +105,9 @@ func (s *Server) forwardToLeader(w http.ResponseWriter, r *http.Request, ip stri
 			problem(w, http.StatusServiceUnavailable, "no_leader", "the titling replica could not be reached")
 		},
 	}
+	if forGen {
+		rp.FlushInterval = -1
+	}
 	rp.ServeHTTP(w, r)
 }
 
@@ -135,32 +141,142 @@ func (s *Server) generateAgent(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "invalid", "the prompt must be at most 8000 characters")
 		return
 	}
-	res, err := s.Titler.GenerateAgent(r.Context(), u, in)
-	switch {
-	case err == nil:
+	wantsSSE := strings.Contains(r.Header.Get("Accept"), "text/event-stream")
+	if !wantsSSE {
+		res, err := s.Titler.GenerateAgent(r.Context(), u, in)
+		if err == nil {
+			metrics.AgentGenRequests.WithLabelValues("ok").Inc()
+			writeJSON(w, http.StatusOK, res)
+			return
+		}
+		statusCode, code, detail, label, retryAfter := mapGenError(err)
+		metrics.AgentGenRequests.WithLabelValues(label).Inc()
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		problem(w, statusCode, code, detail)
+		return
+	}
+
+	flusher, _ := w.(http.Flusher)
+	var sseMu sync.Mutex
+	sseStarted := false
+	stopped := false
+	done := make(chan struct{})
+	startSSELocked := func() {
+		if sseStarted {
+			return
+		}
+		sseStarted = true
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Accel-Buffering", "no")
+		w.WriteHeader(http.StatusOK)
+		if flusher != nil {
+			flusher.Flush()
+		}
+		go func() {
+			t := time.NewTicker(15 * time.Second)
+			defer t.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-t.C:
+					sseMu.Lock()
+					if !stopped {
+						_, _ = w.Write([]byte(": keepalive\n\n"))
+						if flusher != nil {
+							flusher.Flush()
+						}
+					}
+					sseMu.Unlock()
+				}
+			}
+		}()
+	}
+	writeEvent := func(ev titler.GenEvent) {
+		b, merr := json.Marshal(ev)
+		if merr != nil {
+			return
+		}
+		sseMu.Lock()
+		defer sseMu.Unlock()
+		if stopped {
+			return
+		}
+		startSSELocked()
+		_, _ = w.Write([]byte("data: "))
+		_, _ = w.Write(b)
+		_, _ = w.Write([]byte("\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+
+	res, err := s.Titler.GenerateAgentStream(r.Context(), u, in, writeEvent)
+	sseMu.Lock()
+	started := sseStarted
+	stopped = true
+	sseMu.Unlock()
+	close(done)
+
+	if err == nil {
 		metrics.AgentGenRequests.WithLabelValues("ok").Inc()
-		writeJSON(w, http.StatusOK, res)
+		b, merr := json.Marshal(titler.GenEvent{Type: "result", Result: &res})
+		if merr == nil {
+			if !started {
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Accel-Buffering", "no")
+				w.WriteHeader(http.StatusOK)
+			}
+			_, _ = w.Write([]byte("data: "))
+			_, _ = w.Write(b)
+			_, _ = w.Write([]byte("\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		return
+	}
+
+	statusCode, code, detail, label, retryAfter := mapGenError(err)
+	metrics.AgentGenRequests.WithLabelValues(label).Inc()
+	if !started {
+		if retryAfter != "" {
+			w.Header().Set("Retry-After", retryAfter)
+		}
+		problem(w, statusCode, code, detail)
+		return
+	}
+	if r.Context().Err() == nil {
+		b, merr := json.Marshal(titler.GenEvent{Type: "error", Code: code, Detail: detail})
+		if merr == nil {
+			_, _ = w.Write([]byte("data: "))
+			_, _ = w.Write(b)
+			_, _ = w.Write([]byte("\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}
+}
+
+func mapGenError(err error) (statusCode int, code, detail, label, retryAfter string) {
+	switch {
 	case errors.Is(err, titler.ErrGenBusy):
-		metrics.AgentGenRequests.WithLabelValues("busy").Inc()
-		w.Header().Set("Retry-After", "5")
-		problem(w, http.StatusConflict, "busy", "an agent generation request is already running for you")
+		return http.StatusConflict, "busy", "an agent generation request is already running for you", "busy", "5"
 	case errors.Is(err, titler.ErrBadGenReply):
-		metrics.AgentGenRequests.WithLabelValues("bad_reply").Inc()
-		problem(w, http.StatusBadGateway, "bad_reply", "the generator did not return a valid agent draft; try again")
+		return http.StatusBadGateway, "bad_reply", "the generator did not return a valid agent draft; try again", "bad_reply", ""
 	case errors.Is(err, titler.ErrNoUser):
-		metrics.AgentGenRequests.WithLabelValues("no_user").Inc()
-		problem(w, http.StatusForbidden, "no_user_id", "the controller cannot tell who you are")
+		return http.StatusForbidden, "no_user_id", "the controller cannot tell who you are", "no_user", ""
 	case errors.Is(err, titler.ErrNotLeader):
-		metrics.AgentGenRequests.WithLabelValues("no_leader").Inc()
-		w.Header().Set("Retry-After", "2")
-		problem(w, http.StatusServiceUnavailable, "no_leader", "this replica is not running the agent generator")
+		return http.StatusServiceUnavailable, "no_leader", "this replica is not running the agent generator", "no_leader", "2"
 	case errors.Is(err, context.DeadlineExceeded):
-		metrics.AgentGenRequests.WithLabelValues("timeout").Inc()
-		problem(w, http.StatusGatewayTimeout, "timeout", "the agent generator took too long to reply")
+		return http.StatusGatewayTimeout, "timeout", "the agent generator took too long to reply", "timeout", ""
 	default:
-		metrics.AgentGenRequests.WithLabelValues("unavailable").Inc()
-		w.Header().Set("Retry-After", "5")
-		problem(w, http.StatusServiceUnavailable, "unavailable", "the kagent controller could not be reached")
+		return http.StatusServiceUnavailable, "unavailable", "the kagent controller could not be reached", "unavailable", "5"
 	}
 }
 

@@ -1607,7 +1607,14 @@ try {
       'An assistant using grafana-mcp and a custom MCP at https://mcp.docs.example.com/mcp, allowed to call https://api.docs.example.com with a Bearer API token.'
     )
     await p.getByRole('button', { name: 'Generate draft' }).click()
-    await p.getByRole('heading', { name: 'Review draft', exact: true }).waitFor()
+    const feedDlg = p.getByRole('dialog', { name: 'Generating agent…' })
+    await feedDlg.waitFor({ timeout: 5000 })
+    await feedDlg.getByText('WebSearch', { exact: true }).waitFor({ timeout: 5000 })
+    await fits(p, 'generator feed')
+    await shoot(p, 'phone-agent-gen-feed')
+    check(await p.locator('.net-slow').count() === 0, 'generator feed replaces the slow server banner')
+    await p.getByRole('heading', { name: 'Review draft', exact: true }).waitFor({ timeout: 10000 })
+    check(await feedDlg.count() === 0, 'generator feed closes when the draft is ready')
     await fits(p, 'generate agent review')
     await shoot(p, 'phone-agent-generate', { fullPage: true })
     // Fill both secret values before refining: neither may leave the browser to /api/v1/agents/generate.
@@ -1617,7 +1624,10 @@ try {
     await genPol.getByLabel('Value', { exact: true }).fill('gen-egress-secret-value')
     await p.getByRole('textbox', { name: 'Refine with AI' }).fill('also allow https://status.example.com and require approval')
     await p.getByRole('button', { name: 'Refine', exact: true }).click()
+    const refineDlg = p.getByRole('dialog', { name: 'Refining draft…' })
+    await refineDlg.waitFor({ timeout: 5000 })
     await toast(p, 'Draft updated')
+    check(await refineDlg.count() === 0, 'refine feed dialog closes when the draft updates')
     check(genBodies.length === 2 && !genBodies[1].includes('gen-mcp-secret-value') && !genBodies[1].includes('gen-egress-secret-value'),
       'refinement request never sends typed-in secret values to the LLM')
     check(await genSrv.getByLabel('Authorization value').inputValue() === 'gen-mcp-secret-value'

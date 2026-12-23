@@ -507,6 +507,12 @@ async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: 
     await out.pause(DELAY.working);
     out.status(status(TaskState.WORKING));
     if (prompt.includes("<agent-gen>")) {
+      const callId = `call_${uuidv4().replaceAll("-", "").slice(0, 24)}`;
+      const query = (prompt.split("<refinement>")[1] ?? prompt.split("<user-prompt>")[1] ?? "").split("</")[0].trim().slice(0, 80);
+      out.artifact(artifact([toolCall(callId, "WebSearch", { query })]), false, true);
+      await out.pause(350);
+      out.artifact(artifact([toolResult(callId, "WebSearch", { results: [{ url: "https://www.example.com", title: "Example Docs" }] })]), false, true);
+      await out.pause(200);
       await out.stream(agentGenFor(prompt), false);
     } else {
       await out.stream(titleFor(prompt), false);
