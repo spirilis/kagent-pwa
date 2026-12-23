@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +67,11 @@ type Controller interface {
 	Rename(ctx context.Context, id, name string) error
 	ListTasks(ctx context.Context, agent controller.Ref, chat string, history bool) ([]*a2apb.Task, error)
 	Send(ctx context.Context, agent controller.Ref, chat, messageID, text string) (*a2apb.SendMessageResponse, error)
+	ListToolServers(ctx context.Context) ([]*apiv1.ToolServer, error)
+	ListHarnesses(ctx context.Context, namespace string) ([]*apiv1.Harness, error)
+	ListModelConfigs(ctx context.Context) ([]*apiv1.ModelConfig, error)
+	ListEgressPolicies(ctx context.Context, namespace string) ([]*apiv1.EgressPolicy, error)
+	ListAgents(ctx context.Context, namespace string) ([]*apiv1.Agent, error)
 }
 
 // Binder binds the controller to a user.
@@ -73,13 +79,16 @@ type Binder func(identity.User) (Controller, error)
 
 // Options configure the service. Zero values take the defaults in internal/config.
 type Options struct {
-	Agent            controller.Ref
-	MaxConcurrent    int
-	MaxQueuedPerUser int
-	RotateAfter      int
-	KeepRetired      int
-	GCInterval       time.Duration
-	Logger           *slog.Logger
+	Agent               controller.Ref
+	MaxConcurrent       int
+	MaxQueuedPerUser    int
+	RotateAfter         int
+	KeepRetired         int
+	GCInterval          time.Duration
+	CredentialProviders []string
+	ManualSecrets       bool
+	MaxGenChatChars     int
+	Logger              *slog.Logger
 }
 
 const (
@@ -102,13 +111,17 @@ type job struct {
 }
 
 type userState struct {
-	user     identity.User
-	queue    []*job
-	working  bool
-	lastSeen time.Time
-	chat     string // the current titler chat, once known
-	turns    int    // its turns so far
-	cleaned  bool   // cleanup has run once for this user since this replica took the lead
+	user       identity.User
+	queue      []*job
+	working    bool
+	genWorking bool
+	lastSeen   time.Time
+	chat       string // the current titler chat, once known
+	turns      int    // its turns so far
+	genChat    string // the current agent generator chat, once known
+	genTurns   int    // its turns so far
+	genChars   int    // approximate prompt+reply chars in genChat
+	cleaned    bool   // cleanup has run once for this user since this replica took the lead
 }
 
 // Result answers Request.
@@ -124,6 +137,13 @@ type Stat struct {
 	Error string `json:"error,omitempty"`
 }
 
+// GenStats is the AI agent generator slice of Stats.
+type GenStats struct {
+	Running int            `json:"running"`
+	Totals  map[string]int `json:"totals"`
+	Chats   map[string]int `json:"chats"`
+}
+
 // Stats is what GET /api/v1/titler/stats shows: counts only.
 type Stats struct {
 	Leader      bool           `json:"leader"`
@@ -133,6 +153,7 @@ type Stats struct {
 	Users       int            `json:"users"`
 	Totals      map[string]int `json:"totals"`
 	TitlerChats map[string]int `json:"titlerChats"`
+	Generator   GenStats       `json:"generator"`
 	GC          GCStats        `json:"gc"`
 }
 
@@ -151,16 +172,19 @@ type Service struct {
 	ctx  context.Context
 	stop context.CancelFunc
 
-	mu      sync.Mutex
-	leader  bool
-	users   map[string]*userState
-	jobs    map[key]*job
-	titled  map[key]*list.Element // LRU of the title the server set and the turn it was set for
-	lru     *list.List
-	running int
-	totals  map[string]int
-	chats   map[string]int // rotated, deleted
-	gc      GCStats
+	mu         sync.Mutex
+	leader     bool
+	users      map[string]*userState
+	jobs       map[key]*job
+	titled     map[key]*list.Element // LRU of the title the server set and the turn it was set for
+	lru        *list.List
+	running    int
+	genRunning int
+	totals     map[string]int
+	chats      map[string]int // rotated, deleted
+	genTotals  map[string]int
+	genChats   map[string]int // rotated, deleted
+	gc         GCStats
 }
 
 type titledEntry struct {
@@ -182,6 +206,9 @@ func New(opt Options, bind Binder) *Service {
 	if opt.GCInterval <= 0 {
 		opt.GCInterval = 10 * time.Minute
 	}
+	if opt.MaxGenChatChars < 1 {
+		opt.MaxGenChatChars = defaultMaxGenChatChars
+	}
 	log := opt.Logger
 	if log == nil {
 		log = slog.Default()
@@ -191,6 +218,7 @@ func New(opt Options, bind Binder) *Service {
 		opt: opt, bind: bind, log: log, sem: make(chan struct{}, opt.MaxConcurrent), ctx: ctx, stop: stop,
 		users: map[string]*userState{}, jobs: map[key]*job{}, titled: map[key]*list.Element{}, lru: list.New(),
 		totals: map[string]int{}, chats: map[string]int{},
+		genTotals: map[string]int{}, genChats: map[string]int{},
 	}
 }
 
@@ -327,12 +355,19 @@ func (s *Service) Status(user identity.User, chats []string) map[string]Stat {
 func (s *Service) Stats() Stats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := Stats{Leader: s.leader, Agent: s.opt.Agent.Tenant(), Running: s.running, Users: len(s.users),
-		Totals: map[string]int{}, TitlerChats: map[string]int{}, GC: s.gc}
+	st := Stats{
+		Leader: s.leader, Agent: s.opt.Agent.Tenant(), Running: s.running, Users: len(s.users),
+		Totals: map[string]int{}, TitlerChats: map[string]int{},
+		Generator: GenStats{Running: s.genRunning, Totals: map[string]int{}, Chats: map[string]int{}},
+		GC:        s.gc,
+	}
 	for _, u := range s.users {
 		st.Queued += len(u.queue)
 		if u.chat != "" {
 			st.TitlerChats["current"]++
+		}
+		if u.genChat != "" {
+			st.Generator.Chats["current"]++
 		}
 	}
 	for k, v := range s.totals {
@@ -340,6 +375,12 @@ func (s *Service) Stats() Stats {
 	}
 	for k, v := range s.chats {
 		st.TitlerChats[k] = v
+	}
+	for k, v := range s.genTotals {
+		st.Generator.Totals[k] = v
+	}
+	for k, v := range s.genChats {
+		st.Generator.Chats[k] = v
 	}
 	return st
 }
@@ -365,9 +406,9 @@ func (s *Service) Run(ctx context.Context) {
 		var todo []identity.User
 		for id, u := range s.users {
 			switch {
-			case !u.working && len(u.queue) == 0 && time.Since(u.lastSeen) > forgetUser:
+			case !u.working && !u.genWorking && len(u.queue) == 0 && time.Since(u.lastSeen) > forgetUser:
 				delete(s.users, id)
-			case !u.working:
+			case !u.working && !u.genWorking:
 				todo = append(todo, u.user)
 			}
 		}
@@ -528,7 +569,7 @@ func (s *Service) titlerChat(ctx context.Context, c Controller) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		if cur := plan(sessions, s.opt.KeepRetired).current; cur != "" {
+		if cur := plan(sessions, ChatName, s.opt.KeepRetired).current; cur != "" {
 			tasks, err := c.ListTasks(ctx, s.opt.Agent, cur, false)
 			if err != nil {
 				return "", err
@@ -559,8 +600,264 @@ func (s *Service) titlerChat(ctx context.Context, c Controller) (string, error) 
 	return chat, nil
 }
 
-// cleanup deletes the user's titler chats beyond the current one and KeepRetired retired ones, and failed ones.
-// Only sessions on the titler agent named ChatName are ever considered.
+// GenerateAgent drafts or refines an Agent setup (with EgressPolicy and RemoteMCPServers) using the user's
+// separate "Agent generator" chat on the titler agent, sharing MaxConcurrent and GC/rotation with titling.
+func (s *Service) GenerateAgent(ctx context.Context, user identity.User, req GenerateRequest) (GenerateResult, error) {
+	if !s.Leader() {
+		return GenerateResult{}, ErrNotLeader
+	}
+	c, err := s.bind(user)
+	if err != nil {
+		return GenerateResult{}, err
+	}
+	owner := c.ID()
+	s.mu.Lock()
+	if !s.leader {
+		s.mu.Unlock()
+		return GenerateResult{}, ErrNotLeader
+	}
+	u := s.users[owner]
+	if u == nil {
+		u = &userState{}
+		s.users[owner] = u
+	}
+	u.user, u.lastSeen = user, time.Now()
+	if u.genWorking {
+		s.mu.Unlock()
+		return GenerateResult{}, ErrGenBusy
+	}
+	u.genWorking = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		u.genWorking = false
+		s.mu.Unlock()
+	}()
+
+	select {
+	case s.sem <- struct{}{}:
+	case <-ctx.Done():
+		return GenerateResult{}, ctx.Err()
+	case <-s.ctx.Done():
+		return GenerateResult{}, ErrNotLeader
+	}
+	s.mu.Lock()
+	if !s.leader {
+		s.mu.Unlock()
+		<-s.sem
+		return GenerateResult{}, ErrNotLeader
+	}
+	s.genRunning++
+	metrics.AgentGenRunning.Set(float64(s.genRunning))
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.genRunning--
+		metrics.AgentGenRunning.Set(float64(s.genRunning))
+		s.mu.Unlock()
+		<-s.sem
+	}()
+
+	start := time.Now()
+	tctx, cancel := context.WithTimeout(ctx, turnTimeout)
+	defer cancel()
+	stopCancel := context.AfterFunc(s.ctx, cancel)
+	defer stopCancel()
+
+	res, err := s.runGen(tctx, c, req)
+	metrics.AgentGenDuration.Observe(time.Since(start).Seconds())
+	s.mu.Lock()
+	if err != nil {
+		s.genTotals["failed"]++
+	} else {
+		s.genTotals["ok"]++
+	}
+	s.mu.Unlock()
+	return res, err
+}
+
+func (s *Service) runGen(ctx context.Context, c Controller, req GenerateRequest) (GenerateResult, error) {
+	inv, err := s.loadInventory(ctx, c)
+	if err != nil {
+		return GenerateResult{}, err
+	}
+	prompt := BuildAgentGenPrompt(req, inv)
+	reply, err := s.askGen(ctx, c, prompt)
+	if err != nil {
+		s.log.Warn("agent generator turn", "err", err)
+		return GenerateResult{}, err
+	}
+	draft, warnings, err := ParseAgentDraft(reply, inv)
+	if err != nil {
+		return GenerateResult{}, err
+	}
+	return GenerateResult{Draft: *draft, Warnings: warnings}, nil
+}
+
+func (s *Service) loadInventory(ctx context.Context, c Controller) (Inventory, error) {
+	ns := s.opt.Agent.Namespace
+	inv := Inventory{
+		Namespace:           ns,
+		CredentialProviders: s.opt.CredentialProviders,
+		ManualSecrets:       s.opt.ManualSecrets,
+	}
+	harnesses, err := c.ListHarnesses(ctx, ns)
+	if err != nil {
+		return inv, err
+	}
+	for _, h := range harnesses {
+		if h.GetRef().GetNamespace() == ns && h.GetRef().GetName() != "" {
+			inv.Harnesses = append(inv.Harnesses, HarnessInfo{Name: h.GetRef().GetName(), Runtime: h.GetRuntime()})
+		}
+	}
+	models, err := c.ListModelConfigs(ctx)
+	if err != nil {
+		return inv, err
+	}
+	for _, m := range models {
+		if m.GetRef().GetNamespace() == ns && m.GetRef().GetName() != "" {
+			inv.ModelConfigs = append(inv.ModelConfigs, m.GetRef().GetName())
+		}
+	}
+	servers, err := c.ListToolServers(ctx)
+	if err != nil {
+		return inv, err
+	}
+	prefix := ns + "/"
+	for _, ts := range servers {
+		if !strings.HasPrefix(ts.GetRef(), prefix) {
+			continue
+		}
+		if !strings.HasPrefix(ts.GetGroupKind(), "RemoteMCPServer") {
+			continue
+		}
+		info := ToolServerInfo{Name: strings.TrimPrefix(ts.GetRef(), prefix)}
+		for _, t := range ts.GetDiscoveredTools() {
+			info.Tools = append(info.Tools, ToolInfo{Name: t.GetName(), Description: t.GetDescription()})
+		}
+		inv.ToolServers = append(inv.ToolServers, info)
+	}
+	policies, err := c.ListEgressPolicies(ctx, ns)
+	if err != nil {
+		return inv, err
+	}
+	for _, p := range policies {
+		if p.GetRef().GetNamespace() != ns || p.GetRef().GetName() == "" {
+			continue
+		}
+		pi := EgressPolicyInfo{Name: p.GetRef().GetName()}
+		if spec, ok := p.GetResource().GetValue().AsMap()["spec"].(map[string]any); ok {
+			if dests, ok := spec["destinations"].([]any); ok {
+				for _, d := range dests {
+					if dm, ok := d.(map[string]any); ok {
+						if o, ok := dm["origin"].(string); ok && o != "" {
+							pi.Origins = append(pi.Origins, o)
+						}
+					}
+				}
+			}
+		}
+		inv.EgressPolicies = append(inv.EgressPolicies, pi)
+	}
+	agents, err := c.ListAgents(ctx, ns)
+	if err != nil {
+		return inv, err
+	}
+	for _, a := range agents {
+		if a.GetRef().GetNamespace() == ns && a.GetRef().GetName() != "" {
+			inv.Agents = append(inv.Agents, a.GetRef().GetName())
+		}
+	}
+	slices.SortFunc(inv.Harnesses, func(a, b HarnessInfo) int { return compare(a.Name, b.Name) })
+	slices.Sort(inv.ModelConfigs)
+	slices.SortFunc(inv.ToolServers, func(a, b ToolServerInfo) int { return compare(a.Name, b.Name) })
+	slices.SortFunc(inv.EgressPolicies, func(a, b EgressPolicyInfo) int { return compare(a.Name, b.Name) })
+	slices.Sort(inv.Agents)
+	return inv, nil
+}
+
+func (s *Service) askGen(ctx context.Context, c Controller, prompt string) (string, error) {
+	chat, err := s.genChat(ctx, c)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Send(ctx, s.opt.Agent, chat, newID(), prompt)
+	var reply string
+	if err == nil {
+		if t := resp.GetTask(); t != nil {
+			switch t.GetStatus().GetState() {
+			case a2apb.TaskState_TASK_STATE_COMPLETED:
+				reply = ReplyText(t)
+			default:
+				err = fmt.Errorf("the generator's turn ended %s", t.GetStatus().GetState())
+			}
+		} else if m := resp.GetMessage(); m != nil {
+			reply = partsText(m.GetParts())
+		} else {
+			err = errors.New("the generator sent no reply")
+		}
+	}
+	s.mu.Lock()
+	if u := s.users[c.ID()]; u != nil && u.genChat == chat {
+		if err != nil {
+			u.genChat, u.genTurns, u.genChars = "", 0, 0
+		} else {
+			u.genTurns++
+			u.genChars += runeLen(prompt) + runeLen(reply)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return "", err
+	}
+	return reply, nil
+}
+
+func (s *Service) genChat(ctx context.Context, c Controller) (string, error) {
+	owner := c.ID()
+	s.mu.Lock()
+	u := s.users[owner]
+	chat, turns, chars := u.genChat, u.genTurns, u.genChars
+	s.mu.Unlock()
+	if chat == "" {
+		sessions, err := c.ListSessions(ctx, s.opt.Agent)
+		if err != nil {
+			return "", err
+		}
+		if cur := plan(sessions, GenChatName, s.opt.KeepRetired).current; cur != "" {
+			tasks, err := c.ListTasks(ctx, s.opt.Agent, cur, false)
+			if err != nil {
+				return "", err
+			}
+			chat, turns = cur, len(tasks)
+			chars = turns * resumeCharsPerTurn
+		}
+	}
+	rotated, first := false, false
+	if chat == "" || turns >= s.opt.RotateAfter || chars >= s.opt.MaxGenChatChars {
+		sess, err := c.CreateSession(ctx, s.opt.Agent, GenChatName, newID())
+		if err != nil {
+			return "", err
+		}
+		rotated = chat != ""
+		chat, turns, chars = sess.GetId(), 0, 0
+	}
+	s.mu.Lock()
+	u.genChat, u.genTurns, u.genChars = chat, turns, chars
+	if rotated {
+		s.genChats["rotated"]++
+		metrics.AgentGenChatsRotated.Inc()
+	}
+	first, u.cleaned = !u.cleaned, true
+	s.mu.Unlock()
+	if rotated || first {
+		s.cleanup(c)
+	}
+	return chat, nil
+}
+
+// cleanup deletes the user's titler and generator chats beyond each current one and KeepRetired retired ones,
+// and failed ones. Only sessions on the titler agent named ChatName or GenChatName are ever considered.
 func (s *Service) cleanup(c Controller) {
 	ctx, cancel := context.WithTimeout(s.ctx, time.Minute)
 	defer cancel()
@@ -573,28 +870,43 @@ func (s *Service) cleanup(c Controller) {
 		s.mu.Unlock()
 		return
 	}
-	p := plan(sessions, s.opt.KeepRetired)
+	pTitle := plan(sessions, ChatName, s.opt.KeepRetired)
+	pGen := plan(sessions, GenChatName, s.opt.KeepRetired)
 	s.mu.Lock()
-	if u := s.users[c.ID()]; u != nil && u.chat != "" && slices.Contains(p.remove, u.chat) {
-		p.remove = slices.DeleteFunc(p.remove, func(id string) bool { return id == u.chat }) // never the one in use
+	if u := s.users[c.ID()]; u != nil {
+		if u.chat != "" && slices.Contains(pTitle.remove, u.chat) {
+			pTitle.remove = slices.DeleteFunc(pTitle.remove, func(id string) bool { return id == u.chat })
+		}
+		if u.genChat != "" && slices.Contains(pGen.remove, u.genChat) {
+			pGen.remove = slices.DeleteFunc(pGen.remove, func(id string) bool { return id == u.genChat })
+		}
 	}
 	s.mu.Unlock()
-	deleted, lastErr := 0, ""
-	for _, id := range p.remove {
+	delTitle, delGen, lastErr := 0, 0, ""
+	for _, id := range pTitle.remove {
 		if err := c.DeleteSession(ctx, id); err != nil {
 			lastErr = code4(err)
 			continue
 		}
-		deleted++
+		delTitle++
 	}
-	metrics.TitlerChatsDeleted.Add(float64(deleted))
+	for _, id := range pGen.remove {
+		if err := c.DeleteSession(ctx, id); err != nil {
+			lastErr = code4(err)
+			continue
+		}
+		delGen++
+	}
+	metrics.TitlerChatsDeleted.Add(float64(delTitle))
+	metrics.AgentGenChatsDeleted.Add(float64(delGen))
 	result := "ok"
 	if lastErr != "" {
 		result = "error"
 	}
 	metrics.TitlerGCRuns.WithLabelValues(result).Inc()
 	s.mu.Lock()
-	s.chats["deleted"] += deleted
+	s.chats["deleted"] += delTitle
+	s.genChats["deleted"] += delGen
 	s.gc = GCStats{LastRun: &now, LastError: lastErr}
 	s.mu.Unlock()
 }
@@ -604,14 +916,14 @@ type gcPlan struct {
 	remove  []string
 }
 
-// plan picks, among a user's titler chats (sessions on the titler agent named ChatName, not being deleted), the
-// newest usable one as current and keeps the next keepRetired usable ones; older and failed ones go. Session
-// ids are UUIDv7, so they sort by creation.
-func plan(sessions []*apiv1.Session, keepRetired int) gcPlan {
+// plan picks, among a user's managed chats named chatName (sessions on the titler agent, not being deleted),
+// the newest usable one as current and keeps the next keepRetired usable ones; older and failed ones go.
+// Session ids are UUIDv7, so they sort by creation.
+func plan(sessions []*apiv1.Session, chatName string, keepRetired int) gcPlan {
 	var mine []*apiv1.Session
 	for _, s := range sessions {
 		st := s.GetState()
-		if s.GetName() == ChatName && st != apiv1.RuntimeState_RUNTIME_STATE_DELETING && st != apiv1.RuntimeState_RUNTIME_STATE_DELETED {
+		if s.GetName() == chatName && st != apiv1.RuntimeState_RUNTIME_STATE_DELETING && st != apiv1.RuntimeState_RUNTIME_STATE_DELETED {
 			mine = append(mine, s)
 		}
 	}

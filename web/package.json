@@ -12,6 +12,7 @@
     "fake:selftest": "tsx e2e/fake-controller/selftest.ts",
     "fake:typecheck": "tsc --noEmit -p e2e/fake-controller/tsconfig.json",
     "agents:check": "tsx e2e/agent-edit.check.ts",
+    "agent-gen:check": "tsx e2e/agent-gen.check.ts",
     "auth:check": "tsx e2e/auth.check.ts",
     "cron:check": "tsx e2e/cron.check.ts",
     "transcript:check": "tsx e2e/transcript.check.ts"

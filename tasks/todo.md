@@ -1174,3 +1174,13 @@ tried against a real kagent with the field.
 
 Deployed 0.1.41 on linode with `upgr.sh 0.1.41` (rev 44): pod on `kagent-pwa:0.1.41`, 1/1 ready, no restarts, titler
 lease held, `/healthz` and `/ui/` 200, and the served bundle holds the new card. Not looked at signed in there.
+
+## Round 29 — AI agent generator on kagent-pwa-titler (0.1.42)
+- [x] Vendored `tools`, `harnesses`, `models` Go stubs via `make sync-go` (commit `f461739a8100`).
+- [x] Updated `kagent-pwa-titler` system prompt (`charts/kagent-pwa/templates/titler.yaml`) for dual `<chat>` and `<agent-gen>` modes; bumped chart to `0.1.42`.
+- [x] Added Prometheus metrics (`kagent_pwa_agent_gen_*`) in `internal/metrics`.
+- [x] Extended `internal/controller` with inventory read methods and `CreateToolServer`/`DeleteToolServer`.
+- [x] Implemented `internal/titler/agentgen.go` and separate `"Agent generator"` chat per user in `internal/titler/service.go`, sharing `maxConcurrent`, `rotateAfter`, `keepRetired`, `gcInterval`, and leader election with `"Chat titles"`, plus size-based rotation (`MaxGenChatChars`).
+- [x] Added `POST /api/v1/agents/generate` with leader forwarding (`internal/httpapi/titles.go`) and extended `POST /api/v1/agents` with atomic `mcpServers` creation and rollback (`internal/httpapi/agents.go`).
+- [x] Built `/chats/generate-agent` dedicated Review/Refine UI (`web/src/pages/agents/AgentGeneratePage.tsx`, `generate.ts`), stripping all secrets before refinement and preserving user-typed secrets across refinements; added `Generate with AI` in `+ New`.
+- [x] Added fake controller `<agent-gen>` support, `web/e2e/agent-gen.check.ts`, and `smoke.mjs` end-to-end coverage; updated `README.md`.

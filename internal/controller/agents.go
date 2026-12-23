@@ -78,3 +78,107 @@ func (u *User) DeleteEgressPolicy(ctx context.Context, ref Ref) error {
 	_, err = u.c.policies.DeleteEgressPolicy(ctx, &apiv1.DeleteEgressPolicyRequest{Ref: ref.proto()})
 	return err
 }
+
+// ListToolServers lists all tool servers visible to the user.
+func (u *User) ListToolServers(ctx context.Context) ([]*apiv1.ToolServer, error) {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	r, err := u.c.tools.ListToolServers(ctx, &apiv1.ListToolServersRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetToolServers(), nil
+}
+
+// CreateToolServer creates a RemoteMCPServer with optional secret header material.
+func (u *User) CreateToolServer(ctx context.Context, ref Ref, spec map[string]any, secrets []*apiv1.SecretMaterial) error {
+	obj, err := object("RemoteMCPServer", ref, spec)
+	if err != nil {
+		return err
+	}
+	if ctx, err = u.ctx(ctx, false); err != nil {
+		return err
+	}
+	_, err = u.c.tools.CreateToolServer(ctx, &apiv1.CreateToolServerRequest{
+		Type:     "RemoteMCPServer",
+		Ref:      ref.proto(),
+		Resource: obj,
+		Secrets:  secrets,
+	})
+	return err
+}
+
+// DeleteToolServer deletes a RemoteMCPServer.
+func (u *User) DeleteToolServer(ctx context.Context, ref Ref) error {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return err
+	}
+	_, err = u.c.tools.DeleteToolServer(ctx, &apiv1.DeleteToolServerRequest{Ref: ref.proto()})
+	return err
+}
+
+// ListHarnesses lists harnesses in namespace.
+func (u *User) ListHarnesses(ctx context.Context, namespace string) ([]*apiv1.Harness, error) {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	r, err := u.c.harnesses.ListHarnesses(ctx, &apiv1.ListHarnessesRequest{Namespace: namespace})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetHarnesses(), nil
+}
+
+// ListModelConfigs lists all model configs visible to the user.
+func (u *User) ListModelConfigs(ctx context.Context) ([]*apiv1.ModelConfig, error) {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	r, err := u.c.models.ListModelConfigs(ctx, &apiv1.ListModelConfigsRequest{})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetModelConfigs(), nil
+}
+
+// ListEgressPolicies lists egress policies in namespace.
+func (u *User) ListEgressPolicies(ctx context.Context, namespace string) ([]*apiv1.EgressPolicy, error) {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	r, err := u.c.policies.ListEgressPolicies(ctx, &apiv1.ListEgressPoliciesRequest{Namespace: namespace})
+	if err != nil {
+		return nil, err
+	}
+	return r.GetEgressPolicies(), nil
+}
+
+// ListAgents lists all agents in namespace (paginated).
+func (u *User) ListAgents(ctx context.Context, namespace string) ([]*apiv1.Agent, error) {
+	ctx, err := u.ctx(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	var out []*apiv1.Agent
+	token := ""
+	for range 50 {
+		r, err := u.c.agents.ListAgents(ctx, &apiv1.ListAgentsRequest{
+			Namespace: namespace,
+			Page:      &apiv1.PageRequest{Limit: 100, PageToken: token},
+		})
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r.GetAgents()...)
+		if token = r.GetPage().GetNextPageToken(); token == "" {
+			return out, nil
+		}
+	}
+	return out, nil
+}

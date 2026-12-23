@@ -38,6 +38,7 @@ export function AgentsPage() {
   useBackfillTitles(recent.data)
   const navigate = useNavigate()
   const [asking, setAsking] = useState(false)
+  const hasGenerator = !!useInfo().data?.titlerAgent
   return (
     <>
       <TopBar />
@@ -102,6 +103,9 @@ export function AgentsPage() {
         </ul>
       </section>
       <ChoiceDialog open={asking} title="What would you like to make?" onClose={() => setAsking(false)}>
+        {hasGenerator && (
+          <Choice title="Generate with AI" hint="Describe an agent; AI drafts it, its tools and egress" onClick={() => navigate('/chats/generate-agent')} />
+        )}
         <Choice title="Agent" hint="Something to chat with" onClick={() => navigate('/chats/new-agent')} />
         <Choice title="Agent template" hint="A setup that agents can share" onClick={() => navigate('/chats/new-template')} />
       </ChoiceDialog>
@@ -122,7 +126,7 @@ function DeleteAgentItem({ agent }: { agent: AgentCR }) {
       `Delete the agent “${name}”?`,
       'Its chats and egress policies stay.',
       used.length > 0 && `These schedules use it: ${used.join(', ')}.`,
-      titler && 'It writes the chat titles.',
+      titler && 'It writes chat titles and drafts new agents.',
     ].filter(Boolean).join(' ')
   }
   return (

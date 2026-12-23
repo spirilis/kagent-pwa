@@ -390,11 +390,127 @@ function titleFor(prompt: string): string {
   return `Title: "${asked.replace(/[^\p{L}\p{N}\s-]/gu, "").trim().split(/\s+/).slice(0, 6).join(" ")}"`;
 }
 
+function agentGenFor(prompt: string): string {
+  const between = (tag: string) => prompt.split(`<${tag}>`)[1]?.split(`</${tag}>`)[0]?.trim() ?? "";
+  const urlMatches = (text: string) => [...new Set(text.match(/https?:\/\/[^\s"'<>]+/g) ?? [])];
+  const originOf = (raw: string) => {
+    try {
+      const u = new URL(raw);
+      return `${u.protocol}//${u.host}`;
+    } catch {
+      return "";
+    }
+  };
+  const cleanUrl = (raw: string) => raw.replace(/[.,;)]+$/, "");
+
+  const refinement = between("refinement");
+  const currentRaw = between("current-draft");
+  if (refinement && currentRaw) {
+    const draft = JSON.parse(currentRaw) as {
+      summary?: string;
+      description?: string;
+      mcpBindings?: { server: string; tools?: string[]; requireApproval?: boolean }[];
+      newEgressPolicy?: { name?: string; destinations: { origin: string; rules?: Record<string, unknown>[] }[] } | null;
+      [k: string]: unknown;
+    };
+    const dests = draft.newEgressPolicy?.destinations ?? [];
+    for (const raw of urlMatches(refinement)) {
+      const origin = originOf(cleanUrl(raw));
+      if (origin && !dests.some((d) => d.origin === origin)) {
+        dests.push({ origin });
+      }
+    }
+    if (dests.length > 0) {
+      draft.newEgressPolicy = { ...(draft.newEgressPolicy ?? {}), destinations: dests };
+    }
+    if (/\bapproval\b/i.test(refinement)) {
+      draft.mcpBindings = (draft.mcpBindings ?? []).map((b) => ({ ...b, requireApproval: true }));
+    }
+    draft.summary = `${draft.summary || "Agent draft"} (refined: ${refinement.slice(0, 60)})`;
+    return JSON.stringify(draft);
+  }
+
+  const asked = between("user-prompt") || prompt;
+  const urls = urlMatches(asked).map(cleanUrl);
+  const mcpUrl = urls.find((u) => /mcp/i.test(u));
+  const apiUrls = urls.filter((u) => u !== mcpUrl);
+  const needsAuth = /\b(token|api key|bearer|secret|auth)\b/i.test(asked);
+
+  const newMcpServers: Json[] = [];
+  const mcpBindings: Json[] = [];
+  if (/grafana/i.test(asked)) {
+    mcpBindings.push({ server: "grafana-mcp", tools: ["grafana_query"], requireApproval: false });
+  }
+  if (/github/i.test(asked)) {
+    mcpBindings.push({ server: "github-mcp", requireApproval: false });
+  }
+  if (mcpUrl) {
+    const host = new URL(mcpUrl).hostname.split(".")[1] || "custom";
+    const srvName = `${host}-mcp`.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    newMcpServers.push({
+      name: srvName,
+      description: `Custom MCP server at ${new URL(mcpUrl).hostname}`,
+      url: mcpUrl,
+      protocol: "STREAMABLE_HTTP",
+      ...(needsAuth ? { headers: [{ name: "Authorization", value: "", secret: true }] } : {}),
+    });
+    mcpBindings.push({ server: srvName, requireApproval: false });
+  }
+  if (mcpBindings.length === 0) {
+    mcpBindings.push({ server: "kagent-tool-server", requireApproval: false });
+  }
+
+  const destinations: Json[] = [];
+  const seenOrigins = new Set<string>();
+  for (const u of apiUrls) {
+    const origin = originOf(u);
+    if (!origin || seenOrigins.has(origin)) continue;
+    seenOrigins.add(origin);
+    destinations.push({
+      origin,
+      ...(needsAuth
+        ? {
+            rules: [
+              {
+                header: "Authorization",
+                prefix: "Bearer ",
+                credential: "manual",
+                note: `API token for ${new URL(origin).hostname}`,
+              },
+            ],
+          }
+        : {}),
+    });
+  }
+  if (destinations.length === 0 && needsAuth) {
+    destinations.push({
+      origin: "https://api.example.com",
+      rules: [{ header: "Authorization", prefix: "Bearer ", credential: "manual", note: "API token" }],
+    });
+  }
+
+  return JSON.stringify({
+    summary: `Drafted assistant${mcpBindings.length ? ` with ${mcpBindings.length} MCP server(s)` : ""}${destinations.length ? ` and egress to ${destinations.length} origin(s)` : ""}.`,
+    name: "generated-ops",
+    description: asked.slice(0, 80),
+    harness: "k8s-agent",
+    modelConfig: "default-model-config",
+    systemPrompt: `You are a helpful assistant created for: ${asked}`,
+    mcpBindings,
+    ...(newMcpServers.length ? { newMcpServers } : {}),
+    ...(destinations.length ? { newEgressPolicy: { name: "", destinations } } : {}),
+  });
+}
+
 async function runNewTurn(out: Emitter, rec: TaskRecord, prompt: string, agent: K8sObject | undefined, hitlActive: boolean): Promise<void> {
   if (agent?.metadata.name === TITLER_AGENT) {
     await out.pause(DELAY.working);
     out.status(status(TaskState.WORKING));
-    await out.stream(titleFor(prompt), false);
+    if (prompt.includes("<agent-gen>")) {
+      await out.stream(agentGenFor(prompt), false);
+    } else {
+      await out.stream(titleFor(prompt), false);
+    }
     out.finish(status(TaskState.COMPLETED));
     return;
   }

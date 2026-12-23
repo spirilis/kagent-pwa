@@ -10,6 +10,7 @@ import { MePage } from './pages/MePage'
 import { AgentsPage } from './pages/chats/AgentsPage'
 import { AgentChatsPage } from './pages/chats/AgentChatsPage'
 import { AgentEditPage, AgentNewPage } from './pages/agents/AgentNewPage'
+import { AgentGeneratePage } from './pages/agents/AgentGeneratePage'
 import { TemplateEditPage, TemplateNewPage } from './pages/agents/TemplateNewPage'
 import { TemplatePage, TemplatesPage } from './pages/agents/TemplatesPage'
 import { ChatPage, clearQueuedMessages } from './pages/chats/ChatPage'
@@ -145,6 +146,7 @@ function Gate() {
         <Route path="/" element={<Navigate to="/chats" replace />} />
         <Route path="/chats" element={<AgentsPage />} />
         <Route path="/chats/new-agent" element={<AgentNewPage />} />
+        <Route path="/chats/generate-agent" element={<AgentGeneratePage />} />
         <Route path="/chats/new-template" element={<TemplateNewPage back="/chats" />} />
         <Route path="/chats/templates" element={<TemplatesPage />} />
         <Route path="/chats/templates/new" element={<TemplateNewPage back="/chats/templates" />} />

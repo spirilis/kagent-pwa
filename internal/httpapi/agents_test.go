@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/spirilis/kagent-pwa/internal/controller"
+	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
 	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
 	"github.com/spirilis/kagent-pwa/internal/identity"
 	"github.com/spirilis/kagent-pwa/internal/kube"
@@ -26,17 +27,23 @@ import (
 
 // fakeKagent is the controller's agents and egress policies.
 type fakeKagent struct {
-	mu               sync.Mutex
-	agents, policies map[string]map[string]any
-	calls            []string
+	mu                       sync.Mutex
+	agents, policies, mcpSrv map[string]map[string]any
+	mcpSecrets               map[string][]*apiv1.SecretMaterial
+	calls                    []string
 	// Errors to answer with. lateErr comes after the agent was in fact created.
-	getErr, agentErr, lateErr, policyErr, deleteErr error
-	onPolicy                                        func(name string)
-	unseen                                          int // deletes to answer NotFound first (a cache behind)
+	getErr, agentErr, lateErr, policyErr, deleteErr, mcpErr error
+	onPolicy                                                func(name string)
+	unseen                                                  int // deletes to answer NotFound first (a cache behind)
 }
 
 func newFakeKagent(policies ...string) *fakeKagent {
-	f := &fakeKagent{agents: map[string]map[string]any{}, policies: map[string]map[string]any{}}
+	f := &fakeKagent{
+		agents:     map[string]map[string]any{},
+		policies:   map[string]map[string]any{},
+		mcpSrv:     map[string]map[string]any{},
+		mcpSecrets: map[string][]*apiv1.SecretMaterial{},
+	}
 	for _, p := range policies {
 		f.policies[p] = map[string]any{"mine": false}
 	}
@@ -103,6 +110,40 @@ func (f *fakeKagent) DeleteEgressPolicy(ctx context.Context, ref controller.Ref)
 		return f.deleteErr
 	}
 	delete(f.policies, ref.Name)
+	return nil
+}
+
+func (f *fakeKagent) ListToolServers(_ context.Context) ([]*apiv1.ToolServer, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*apiv1.ToolServer
+	for name := range f.mcpSrv {
+		out = append(out, &apiv1.ToolServer{Ref: "kagent/" + name, GroupKind: "RemoteMCPServer.api.kagent.dev"})
+	}
+	return out, nil
+}
+
+func (f *fakeKagent) CreateToolServer(_ context.Context, ref controller.Ref, spec map[string]any, secrets []*apiv1.SecretMaterial) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("mcp", ref.Tenant())
+	if f.mcpErr != nil {
+		return f.mcpErr
+	}
+	if _, ok := f.mcpSrv[ref.Name]; ok {
+		return status.Error(codes.AlreadyExists, "RemoteMCPServer already exists")
+	}
+	f.mcpSrv[ref.Name] = clone(spec)
+	f.mcpSecrets[ref.Name] = secrets
+	return nil
+}
+
+func (f *fakeKagent) DeleteToolServer(_ context.Context, ref controller.Ref) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.call("delete-mcp", ref.Tenant())
+	delete(f.mcpSrv, ref.Name)
+	delete(f.mcpSecrets, ref.Name)
 	return nil
 }
 
@@ -472,6 +513,61 @@ func TestCreateAgentUndoes(t *testing.T) {
 		rec := agentsServer(t, f, Server{})(fmt.Sprintf(withPolicy, ""))
 		if rec.Code != 503 || len(f.policies) != 1 || !strings.Contains(rec.Body.String(), "egress policy bot was kept") {
 			t.Errorf("= %d %s, left %v", rec.Code, rec.Body, f.policies)
+		}
+	})
+}
+
+func TestCreateAgentWithMCPServersAndRollback(t *testing.T) {
+	body := `{"name":"bot","spec":{"harnessRef":{"name":"claude"},"template":{"inline":{"modelConfig":{"name":"default-model-config"}}}},"mcpServers":[{"name":"docs-mcp","description":"Docs MCP","url":"https://mcp.docs.example.com/mcp","protocol":"STREAMABLE_HTTP","headers":[{"name":"Authorization","value":"Bearer tok","secret":true},{"name":"X-Env","value":"prod"}]}],"egressPolicy":{"name":"","destinations":[{"origin":"https://api.docs.example.com","rules":[]}]}}`
+
+	t.Run("creates MCP server, secret material, policy and agent", func(t *testing.T) {
+		f := newFakeKagent()
+		rec := agentsServer(t, f, Server{})(body)
+		if rec.Code != 201 {
+			t.Fatalf("= %d %s", rec.Code, rec.Body)
+		}
+		var out createdAgent
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if !slices.Equal(out.MCPServers, []string{"docs-mcp"}) || out.EgressPolicy != "bot" {
+			t.Fatalf("out = %+v", out)
+		}
+		if len(f.mcpSecrets["docs-mcp"]) != 1 || f.mcpSecrets["docs-mcp"][0].Name != "docs-mcp-headers" || f.mcpSecrets["docs-mcp"][0].Value != "Bearer tok" {
+			t.Errorf("secrets = %+v", f.mcpSecrets["docs-mcp"])
+		}
+	})
+
+	t.Run("existing MCP server returns 409 before creating anything", func(t *testing.T) {
+		f := newFakeKagent()
+		f.mcpSrv["docs-mcp"] = map[string]any{}
+		rec := agentsServer(t, f, Server{})(body)
+		if rec.Code != 409 || code(rec) != "mcp_server_exists" || len(f.policies) != 0 || len(f.agents) != 0 {
+			t.Errorf("= %d %s, policies=%v agents=%v", rec.Code, rec.Body, f.policies, f.agents)
+		}
+	})
+
+	t.Run("policy refusal rolls back created MCP server", func(t *testing.T) {
+		f := newFakeKagent()
+		f.policyErr = status.Error(codes.InvalidArgument, "bad policy")
+		rec := agentsServer(t, f, Server{})(body)
+		if rec.Code != 400 || len(f.mcpSrv) != 0 || len(f.policies) != 0 {
+			t.Errorf("= %d %s, mcp=%v policies=%v", rec.Code, rec.Body, f.mcpSrv, f.policies)
+		}
+	})
+
+	t.Run("agent refusal rolls back policy and MCP server", func(t *testing.T) {
+		f := newFakeKagent()
+		f.agentErr = status.Error(codes.InvalidArgument, "bad agent")
+		rec := agentsServer(t, f, Server{})(body)
+		if rec.Code != 400 || len(f.mcpSrv) != 0 || len(f.policies) != 0 {
+			t.Errorf("= %d %s, mcp=%v policies=%v", rec.Code, rec.Body, f.mcpSrv, f.policies)
+		}
+	})
+
+	t.Run("authorizes remotemcpservers create", func(t *testing.T) {
+		f := newFakeKagent()
+		rec := agentsServer(t, f, Server{Authz: denyAuthz{"remotemcpservers"}})(body)
+		if rec.Code != 403 || len(f.calls) != 0 {
+			t.Errorf("= %d, calls=%v", rec.Code, f.calls)
 		}
 	})
 }

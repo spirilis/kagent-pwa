@@ -38,7 +38,8 @@ var Routes = []Route{
 	{Method: "PUT", Pattern: "/api/v1/egress-secrets/{policy}", Handler: (*Server).putEgressSecret},
 	{Method: "GET", Pattern: "/api/v1/credential-providers", Handler: (*Server).credentialProviders},
 	{Method: "POST", Pattern: "/api/v1/agents", Handler: (*Server).createAgent},
-	// Chat titles: worked by one replica (the titler Lease); the others forward these three to it.
+	// Chat titles and AI agent generation: worked by one replica (the titler Lease); the others forward these to it.
+	{Method: "POST", Pattern: "/api/v1/agents/generate", Handler: genRoute((*Server).generateAgent)},
 	{Method: "POST", Pattern: "/api/v1/chats/{id}/title", Handler: titleRoute((*Server).requestTitle)},
 	{Method: "GET", Pattern: "/api/v1/titles", Handler: titleRoute((*Server).titleStatus)},
 	{Method: "GET", Pattern: "/api/v1/titler/stats", Handler: titleRoute((*Server).titlerStats)},

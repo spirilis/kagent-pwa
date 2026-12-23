@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,15 +16,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/spirilis/kagent-pwa/internal/controller"
+	apiv1 "github.com/spirilis/kagent-pwa/internal/gen/kagent/api/v1"
 	"github.com/spirilis/kagent-pwa/internal/grpcproxy"
 	"github.com/spirilis/kagent-pwa/internal/identity"
 	"github.com/spirilis/kagent-pwa/internal/manualsecret"
 	"github.com/spirilis/kagent-pwa/internal/metrics"
 )
 
-// Creating an agent is the server's own call, not a proxied one, because it may come with a new egress policy:
-// several writes (the policy, the Secret behind its typed-in credentials, the agent) that should all happen or
-// none, and a policy name only the server can pick without racing another request.
+// Creating an agent is the server's own call, not a proxied one, because it may come with a new egress policy
+// and/or new RemoteMCPServers: several writes that should all happen or none, and a policy name only the server
+// can pick without racing another request.
 
 // AgentController is what creating an agent needs from kagent, bound to one user (*controller.User).
 type AgentController interface {
@@ -31,12 +33,30 @@ type AgentController interface {
 	CreateAgent(ctx context.Context, ref controller.Ref, spec map[string]any) error
 	CreateEgressPolicy(ctx context.Context, ref controller.Ref, spec map[string]any) error
 	DeleteEgressPolicy(ctx context.Context, ref controller.Ref) error
+	ListToolServers(ctx context.Context) ([]*apiv1.ToolServer, error)
+	CreateToolServer(ctx context.Context, ref controller.Ref, spec map[string]any, secrets []*apiv1.SecretMaterial) error
+	DeleteToolServer(ctx context.Context, ref controller.Ref) error
+}
+
+type newMCPHeader struct {
+	Name   string `json:"name"`
+	Value  string `json:"value"`
+	Secret bool   `json:"secret,omitempty"`
+}
+
+type newMCPServer struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	URL         string         `json:"url"`
+	Protocol    string         `json:"protocol,omitempty"`
+	Headers     []newMCPHeader `json:"headers,omitempty"`
 }
 
 type createAgent struct {
 	Name         string           `json:"name"`
 	Spec         map[string]any   `json:"spec"` // the Agent's spec
 	EgressPolicy *newEgressPolicy `json:"egressPolicy,omitempty"`
+	MCPServers   []newMCPServer   `json:"mcpServers,omitempty"`
 }
 
 // newEgressPolicy is made along with the agent and added to its egressPolicyRefs.
@@ -50,13 +70,16 @@ type newEgressPolicy struct {
 }
 
 type createdAgent struct {
-	Namespace    string `json:"namespace"`
-	Name         string `json:"name"`
-	EgressPolicy string `json:"egressPolicy,omitempty"` // the policy made with it
+	Namespace    string   `json:"namespace"`
+	Name         string   `json:"name"`
+	EgressPolicy string   `json:"egressPolicy,omitempty"` // the policy made with it
+	MCPServers   []string `json:"mcpServers,omitempty"`   // the RemoteMCPServers made with it
 }
 
 const (
-	maxName = 63
+	maxName       = 63
+	maxMCPServers = 16
+	maxMCPHeaders = 64
 	// maxPolicyNames is how many names (<agent>, <agent>-1, …) are tried for a policy the user did not name.
 	maxPolicyNames = 100
 	// A phone that drops off mid-request must not leave half of it done, so the work outlives the request.
@@ -95,6 +118,14 @@ type apiErr struct {
 	code, detail string
 }
 
+func asAPIErr(err error) *apiErr {
+	var ae *apiErr
+	if errors.As(err, &ae) {
+		return ae
+	}
+	return &apiErr{http.StatusBadGateway, "controller", err.Error()}
+}
+
 func (e *apiErr) Error() string { return e.detail }
 
 // POST /api/v1/agents: create an agent, and an egress policy with it when asked.
@@ -112,7 +143,7 @@ func (s *Server) createAgent(w http.ResponseWriter, r *http.Request) {
 			problem(w, http.StatusRequestEntityTooLarge, "too_large", "the agent is too large to create here")
 			return
 		}
-		problem(w, http.StatusBadRequest, "bad_request", "body must be {name, spec, egressPolicy?}")
+		problem(w, http.StatusBadRequest, "bad_request", "body must be {name, spec, egressPolicy?, mcpServers?}")
 		return
 	}
 	u, _ := identity.FromContext(r.Context())
@@ -149,39 +180,55 @@ func (s *Server) doCreateAgent(ctx context.Context, u identity.User, in createAg
 	agent := controller.Ref{Namespace: s.Namespace, Name: in.Name}
 	out := &createdAgent{Namespace: agent.Namespace, Name: agent.Name}
 
-	if in.EgressPolicy == nil {
+	if in.EgressPolicy == nil && len(in.MCPServers) == 0 {
 		if err := c.CreateAgent(ctx, agent, in.Spec); err != nil {
 			return nil, agentError(err, in.Name)
 		}
 		return out, nil
 	}
 
-	p := in.EgressPolicy
-	p.Name = strings.TrimSpace(p.Name)
-	if p.Name != "" && !validName(p.Name) {
-		return nil, invalid("the egress policy's name must be lowercase letters, digits and '-', start and end with a letter or digit, at most 63 characters")
-	}
-	if len(p.Destinations) == 0 {
-		return nil, invalid("the egress policy needs at least one destination")
-	}
-	refs, err := policyRefs(in.Spec)
-	if err != nil {
+	if err := validateMCPServers(in.MCPServers); err != nil {
 		return nil, err
 	}
-	keys := typedKeys(p.Destinations)
-	if err := s.authorize(ctx, u, "egresspolicies", "create"); err != nil {
-		return nil, err
-	}
-	if len(keys) > 0 {
-		if s.Secrets == nil {
-			return nil, &apiErr{http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to"}
-		}
-		if err := s.authorize(ctx, u, "secrets", "update"); err != nil {
+	if len(in.MCPServers) > 0 {
+		if err := s.authorize(ctx, u, "remotemcpservers", "create"); err != nil {
 			return nil, err
 		}
-	} else if len(p.Values) > 0 {
-		return nil, invalid("values for an egress policy with no typed-in credentials")
 	}
+
+	var p *newEgressPolicy
+	var refs []any
+	var keys []string
+	if in.EgressPolicy != nil {
+		p = in.EgressPolicy
+		p.Name = strings.TrimSpace(p.Name)
+		if p.Name != "" && !validName(p.Name) {
+			return nil, invalid("the egress policy's name must be lowercase letters, digits and '-', start and end with a letter or digit, at most 63 characters")
+		}
+		if len(p.Destinations) == 0 {
+			return nil, invalid("the egress policy needs at least one destination")
+		}
+		var err error
+		refs, err = policyRefs(in.Spec)
+		if err != nil {
+			return nil, err
+		}
+		keys = typedKeys(p.Destinations)
+		if err := s.authorize(ctx, u, "egresspolicies", "create"); err != nil {
+			return nil, err
+		}
+		if len(keys) > 0 {
+			if s.Secrets == nil {
+				return nil, &apiErr{http.StatusNotImplemented, "not_configured", "typed-in secrets need the Kubernetes API, which this server has no access to"}
+			}
+			if err := s.authorize(ctx, u, "secrets", "update"); err != nil {
+				return nil, err
+			}
+		} else if len(p.Values) > 0 {
+			return nil, invalid("values for an egress policy with no typed-in credentials")
+		}
+	}
+
 	// Nothing is made for an agent that cannot be: the common mistake, a name already in use, is found first.
 	switch _, err := c.AgentSpec(ctx, agent); {
 	case err == nil:
@@ -190,27 +237,78 @@ func (s *Server) doCreateAgent(ctx context.Context, u identity.User, in createAg
 		return nil, agentError(err, in.Name)
 	}
 
-	policy, err := makePolicy(ctx, c, agent, p)
-	if err != nil {
-		return nil, err
-	}
-	out.EgressPolicy = policy.Name
-	if len(keys) > 0 {
-		if _, err := s.Secrets.Put(ctx, policy.Name, keys, p.Values, u); err != nil {
-			metrics.EgressSecretWrites.WithLabelValues("error").Inc()
-			return nil, s.undoPolicy(ctx, c, policy, secretErr(err))
+	// Pre-flight check existing MCP server names before creating anything.
+	if len(in.MCPServers) > 0 {
+		existing, err := c.ListToolServers(ctx)
+		if err != nil {
+			return nil, grpcErr(err, "MCP server list")
 		}
-		metrics.EgressSecretWrites.WithLabelValues("ok").Inc()
-		s.log().Info("egress secret written", "user", u.Name, "secret", policy.Namespace+"/"+manualsecret.Name(policy.Name), "keys", keys)
+		prefix := agent.Namespace + "/"
+		taken := map[string]bool{}
+		for _, ts := range existing {
+			if strings.HasPrefix(ts.GetRef(), prefix) {
+				taken[strings.TrimPrefix(ts.GetRef(), prefix)] = true
+			}
+		}
+		for _, ms := range in.MCPServers {
+			if taken[ms.Name] {
+				return nil, &apiErr{http.StatusConflict, "mcp_server_exists", fmt.Sprintf("an MCP server named %s already exists", ms.Name)}
+			}
+		}
 	}
-	in.Spec["egressPolicyRefs"] = append(refs, map[string]any{"name": policy.Name})
+
+	// Create any new RemoteMCPServers first.
+	var createdServers []controller.Ref
+	for _, ms := range in.MCPServers {
+		ref := controller.Ref{Namespace: agent.Namespace, Name: ms.Name}
+		spec, secrets := buildMCPServerPayload(ms)
+		if err := c.CreateToolServer(ctx, ref, spec, secrets); err != nil {
+			var why *apiErr
+			if status.Code(err) == codes.AlreadyExists {
+				why = &apiErr{http.StatusConflict, "mcp_server_exists", fmt.Sprintf("an MCP server named %s already exists", ms.Name)}
+			} else {
+				why = grpcErr(err, "MCP server")
+			}
+			return nil, s.undoMCPServers(ctx, c, createdServers, why)
+		}
+		createdServers = append(createdServers, ref)
+		out.MCPServers = append(out.MCPServers, ref.Name)
+	}
+
+	var policy controller.Ref
+	hasPolicy := false
+	if p != nil {
+		var err error
+		policy, err = makePolicy(ctx, c, agent, p)
+		if err != nil {
+			return nil, s.undoMCPServers(ctx, c, createdServers, asAPIErr(err))
+		}
+		hasPolicy = true
+		out.EgressPolicy = policy.Name
+		if len(keys) > 0 {
+			if _, err := s.Secrets.Put(ctx, policy.Name, keys, p.Values, u); err != nil {
+				metrics.EgressSecretWrites.WithLabelValues("error").Inc()
+				why := asAPIErr(s.undoPolicy(ctx, c, policy, secretErr(err)))
+				return nil, s.undoMCPServers(ctx, c, createdServers, why)
+			}
+			metrics.EgressSecretWrites.WithLabelValues("ok").Inc()
+			s.log().Info("egress secret written", "user", u.Name, "secret", policy.Namespace+"/"+manualsecret.Name(policy.Name), "keys", keys)
+		}
+		in.Spec["egressPolicyRefs"] = append(refs, map[string]any{"name": policy.Name})
+	}
+
 	if err := c.CreateAgent(ctx, agent, in.Spec); err != nil {
 		why := agentError(err, in.Name)
 		if refused(err) {
-			return nil, s.undoPolicy(ctx, c, policy, why)
+			if hasPolicy {
+				why = asAPIErr(s.undoPolicy(ctx, c, policy, why))
+			}
+			return nil, s.undoMCPServers(ctx, c, createdServers, why)
 		}
-		// No clear answer (a timeout, a dropped connection): the agent may be there. The policy's name is new, so
-		// an agent that uses it is the one just made.
+		// No clear answer (a timeout, a dropped connection): the agent may be there.
+		if !hasPolicy {
+			return nil, s.undoMCPServers(ctx, c, createdServers, why)
+		}
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 		defer cancel()
 		var spec map[string]any
@@ -219,13 +317,143 @@ func (s *Server) doCreateAgent(ctx context.Context, u identity.User, in createAg
 		case gerr == nil && uses(spec, policy.Name):
 			return out, nil
 		case gerr == nil || status.Code(gerr) == codes.NotFound:
-			return nil, s.undoPolicy(ctx, c, policy, why)
+			why = asAPIErr(s.undoPolicy(ctx, c, policy, why))
+			return nil, s.undoMCPServers(ctx, c, createdServers, why)
 		default:
 			why.detail += fmt.Sprintf(". The agent may or may not have been created; its egress policy %s was kept", policy.Name)
 			return nil, why
 		}
 	}
 	return out, nil
+}
+
+var (
+	headerTokenRe  = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+	badSecretKeyRe = regexp.MustCompile(`[^-._a-z0-9]`)
+)
+
+var blockedSecretHeaders = map[string]bool{
+	"host": true, "connection": true, "content-length": true, "transfer-encoding": true,
+	"te": true, "trailer": true, "upgrade": true, "keep-alive": true,
+	"proxy-authorization": true, "proxy-authenticate": true, "cookie": true,
+}
+
+func validateMCPServers(servers []newMCPServer) error {
+	if len(servers) > maxMCPServers {
+		return invalid(fmt.Sprintf("create at most %d MCP servers at once", maxMCPServers))
+	}
+	seen := map[string]bool{}
+	for _, ms := range servers {
+		if !validName(ms.Name) {
+			return invalid("each MCP server name must be lowercase letters, digits and '-', start and end with a letter or digit, at most 63 characters")
+		}
+		if seen[ms.Name] {
+			return invalid(fmt.Sprintf("MCP server %s is listed twice", ms.Name))
+		}
+		seen[ms.Name] = true
+		if strings.TrimSpace(ms.Description) == "" {
+			return invalid(fmt.Sprintf("MCP server %s needs a description", ms.Name))
+		}
+		u, err := url.Parse(strings.TrimSpace(ms.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return invalid(fmt.Sprintf("MCP server %s needs an http:// or https:// URL", ms.Name))
+		}
+		if ms.Protocol != "" && ms.Protocol != "STREAMABLE_HTTP" && ms.Protocol != "SSE" {
+			return invalid(fmt.Sprintf("MCP server %s protocol must be STREAMABLE_HTTP or SSE", ms.Name))
+		}
+		if len(ms.Headers) > maxMCPHeaders {
+			return invalid(fmt.Sprintf("MCP server %s supports at most %d headers", ms.Name, maxMCPHeaders))
+		}
+		seenHdr := map[string]bool{}
+		for _, h := range ms.Headers {
+			hn := strings.TrimSpace(h.Name)
+			if hn == "" || len(hn) > 256 {
+				return invalid(fmt.Sprintf("MCP server %s has an invalid header name", ms.Name))
+			}
+			low := strings.ToLower(hn)
+			if seenHdr[low] {
+				return invalid(fmt.Sprintf("MCP server %s lists header %s twice", ms.Name, hn))
+			}
+			seenHdr[low] = true
+			if h.Secret {
+				if !headerTokenRe.MatchString(hn) {
+					return invalid(fmt.Sprintf("MCP server %s secret header %s has invalid characters", ms.Name, hn))
+				}
+				if blockedSecretHeaders[low] {
+					return invalid(fmt.Sprintf("MCP server %s header %s cannot carry a secret", ms.Name, hn))
+				}
+			}
+			if h.Value == "" {
+				return invalid(fmt.Sprintf("MCP server %s header %s needs a value", ms.Name, hn))
+			}
+		}
+	}
+	return nil
+}
+
+func buildMCPServerPayload(ms newMCPServer) (map[string]any, []*apiv1.SecretMaterial) {
+	proto := ms.Protocol
+	if proto == "" {
+		proto = "STREAMABLE_HTTP"
+	}
+	secretName := ms.Name + "-headers"
+	usedKeys := map[string]bool{}
+	var headersFrom []any
+	var secrets []*apiv1.SecretMaterial
+	for _, h := range ms.Headers {
+		hn := strings.TrimSpace(h.Name)
+		if h.Secret {
+			base := badSecretKeyRe.ReplaceAllString(strings.ToLower(hn), "-")
+			if len(base) > 240 {
+				base = base[:240]
+			}
+			if base == "" {
+				base = "header"
+			}
+			key := base
+			for i := 2; usedKeys[key]; i++ {
+				key = fmt.Sprintf("%s-%d", base, i)
+			}
+			usedKeys[key] = true
+			headersFrom = append(headersFrom, map[string]any{
+				"name":      hn,
+				"valueFrom": map[string]any{"type": "Secret", "name": secretName, "key": key},
+			})
+			secrets = append(secrets, &apiv1.SecretMaterial{Name: secretName, Key: key, Value: h.Value})
+		} else {
+			headersFrom = append(headersFrom, map[string]any{"name": hn, "value": h.Value})
+		}
+	}
+	spec := map[string]any{
+		"description": strings.TrimSpace(ms.Description),
+		"url":         strings.TrimSpace(ms.URL),
+		"protocol":    proto,
+	}
+	if len(headersFrom) > 0 {
+		spec["headersFrom"] = headersFrom
+	}
+	return spec, secrets
+}
+
+func (s *Server) undoMCPServers(ctx context.Context, c AgentController, servers []controller.Ref, why *apiErr) error {
+	if len(servers) == 0 {
+		return why
+	}
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+	defer cancel()
+	var left []string
+	for i := len(servers) - 1; i >= 0; i-- {
+		ref := servers[i]
+		err := settled(cctx, func() error { return c.DeleteToolServer(cctx, ref) })
+		if err != nil && status.Code(err) != codes.NotFound {
+			s.log().Error("MCP server left behind", "server", ref.Tenant(), "err", err)
+			left = append(left, ref.Name)
+		}
+	}
+	if len(left) > 0 {
+		why.detail += fmt.Sprintf(". Created MCP server(s) could not be removed: %s", strings.Join(left, ", "))
+	}
+	return why
 }
 
 // makePolicy creates the egress policy: under the name given, else under the first free one of <agent>,

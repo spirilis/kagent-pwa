@@ -62,6 +62,23 @@ func (f *fakeTitler) Status(u identity.User, chats []string) map[string]titler.S
 
 func (f *fakeTitler) Stats() titler.Stats { return titler.Stats{Leader: true, Agent: "kagent/titler"} }
 
+func (f *fakeTitler) GenerateAgent(_ context.Context, u identity.User, req titler.GenerateRequest) (titler.GenerateResult, error) {
+	f.mu.Lock()
+	f.users = append(f.users, u.Name)
+	f.mu.Unlock()
+	switch req.Prompt {
+	case "busy":
+		return titler.GenerateResult{}, titler.ErrGenBusy
+	case "bad":
+		return titler.GenerateResult{}, titler.ErrBadGenReply
+	case "timeout":
+		return titler.GenerateResult{}, context.DeadlineExceeded
+	case "down":
+		return titler.GenerateResult{}, titler.ErrUnavailable
+	}
+	return titler.GenerateResult{Draft: titler.AgentDraft{Name: "gen-bot", Summary: "Generated"}}, nil
+}
+
 type leaderAt struct {
 	self bool
 	ip   string
@@ -144,6 +161,39 @@ func TestTitlingOff(t *testing.T) {
 	tok, _ := login(t, h, "alice", pw)
 	if rec := do(h, "POST", "/api/v1/chats/queued/title", tok, nil, ""); rec.Code != 503 {
 		t.Errorf("titling off: %d", rec.Code)
+	}
+	if rec := do(h, "POST", "/api/v1/agents/generate", tok, nil, `{"prompt":"make a bot"}`); rec.Code != 503 {
+		t.Errorf("generator off: %d", rec.Code)
+	}
+}
+
+func TestGenerateAgentRouteAndForwarding(t *testing.T) {
+	h, _ := newServerWith(t, upstream.ModeTrustedProxy, Server{Titler: &fakeTitler{}, TitlerAgent: "chat-titler"})
+	tok, _ := login(t, h, "alice", pw)
+	if rec := do(h, "POST", "/api/v1/agents/generate", "", nil, `{"prompt":"bot"}`); rec.Code != 401 {
+		t.Errorf("signed out = %d", rec.Code)
+	}
+	for prompt, want := range map[string]int{
+		"make a bot": 200, "busy": 409, "bad": 502, "timeout": 504, "down": 503, "": 400,
+	} {
+		b, _ := json.Marshal(map[string]string{"prompt": prompt})
+		rec := do(h, "POST", "/api/v1/agents/generate", tok, nil, string(b))
+		if rec.Code != want {
+			t.Errorf("prompt %q: %d, want %d (%s)", prompt, rec.Code, want, rec.Body.String())
+		}
+	}
+	if rec := do(h, "POST", "/api/v1/agents/generate", tok, nil, `{"prompt":"ok","extra":1}`); rec.Code != 400 {
+		t.Errorf("unknown field = %d", rec.Code)
+	}
+	// Forwarding from follower to leader.
+	fh, leader, mine, ftok, info := replicas(t)
+	rec := do(fh, "POST", "/api/v1/agents/generate", ftok, nil, `{"prompt":"make a bot"}`)
+	if rec.Code != 200 || len(leader.users) != 1 || leader.users[0] != "local:alice" || len(mine.users) != 0 {
+		t.Errorf("forwarded gen: %d, leader=%v, follower=%v (%s)", rec.Code, leader.users, mine.users, rec.Body.String())
+	}
+	info.ip = ""
+	if rec := do(fh, "POST", "/api/v1/agents/generate", ftok, nil, `{"prompt":"make a bot"}`); rec.Code != 503 {
+		t.Errorf("no leader gen = %d", rec.Code)
 	}
 }
 

@@ -199,9 +199,15 @@ func serve(cfgPath string, log *slog.Logger) error {
 func startTitler(ctx context.Context, cfg *config.Config, cc *controller.Client, kc *kube.Client, srv *httpapi.Server, log *slog.Logger) ([]<-chan struct{}, error) {
 	t := cfg.Titler
 	svc := titler.New(titler.Options{
-		Agent:         controller.Ref{Namespace: cfg.Namespace, Name: t.Agent},
-		MaxConcurrent: t.MaxConcurrent, MaxQueuedPerUser: t.MaxQueuedPerUser,
-		RotateAfter: t.RotateAfter, KeepRetired: t.KeepRetired, GCInterval: t.GCInterval, Logger: log,
+		Agent:               controller.Ref{Namespace: cfg.Namespace, Name: t.Agent},
+		MaxConcurrent:       t.MaxConcurrent,
+		MaxQueuedPerUser:    t.MaxQueuedPerUser,
+		RotateAfter:         t.RotateAfter,
+		KeepRetired:         t.KeepRetired,
+		GCInterval:          t.GCInterval,
+		CredentialProviders: cfg.CredentialProviders,
+		ManualSecrets:       srv.Secrets != nil,
+		Logger:              log,
 	}, func(u identity.User) (titler.Controller, error) { return cc.As(u) })
 	_, port, _ := net.SplitHostPort(cfg.Listen)
 	srv.Titler, srv.ForwardPort = svc, port

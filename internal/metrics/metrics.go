@@ -94,7 +94,31 @@ var (
 	}, []string{"result"})
 	Leader = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: namespace, Name: "leader",
-		Help: "1 while this replica holds the titler Lease (and works chat titles), else 0.",
+		Help: "1 while this replica holds the titler Lease (and works chat titles and agent generation), else 0.",
+	})
+
+	// AI agent generator (internal/titler). Shares the titler Lease and maxConcurrent pool.
+	AgentGenRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "agent_gen", Name: "requests_total",
+		Help: "Requests to generate or refine an agent draft, by result (ok, busy, bad_reply, failed, " +
+			"forwarded, no_leader, unavailable, no_user, timeout).",
+	}, []string{"result"})
+	AgentGenDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
+		Namespace: namespace, Subsystem: "agent_gen", Name: "duration_seconds",
+		Help:    "Time an agent generation turn ran.",
+		Buckets: []float64{.5, 1, 2, 3, 5, 8, 13, 20, 30, 60, 120, 180},
+	})
+	AgentGenRunning = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace, Subsystem: "agent_gen", Name: "running",
+		Help: "Agent generation turns running now, all users together (shares titler.maxConcurrent).",
+	})
+	AgentGenChatsRotated = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "agent_gen", Name: "chats_rotated_total",
+		Help: "Agent generator chats retired after titler.rotateAfter turns or context size limit.",
+	})
+	AgentGenChatsDeleted = prometheus.NewCounter(prometheus.CounterOpts{
+		Namespace: namespace, Subsystem: "agent_gen", Name: "chats_deleted_total",
+		Help: "Old or failed agent generator chats deleted by cleanup.",
 	})
 )
 
@@ -102,6 +126,7 @@ func init() {
 	Registry.MustRegister(HTTPRequests, HTTPDuration, HTTPInFlight, AuthenticatedRequests, GRPCCalls, LoginAttempts, EgressSecretWrites,
 		TitlerRequests, TitlerJobs, TitlerJobDuration, TitlerRunning, TitlerQueueDepth, TitlerQueued,
 		TitlerChatsRotated, TitlerChatsDeleted, TitlerGCRuns, Leader,
+		AgentGenRequests, AgentGenDuration, AgentGenRunning, AgentGenChatsRotated, AgentGenChatsDeleted,
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }
 

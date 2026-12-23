@@ -331,8 +331,8 @@ function seedResources(): void {
     agent(TITLER_AGENT, "5b0c4a1e-1d2f-4e3a-9b8c-000000000006", {
       template: { inline: {
         modelConfig: { name: MODEL_CONFIG },
-        description: "Names chats: replies with a short title for the conversation it is given.",
-        systemPrompt: "Reply with only a title of under 10 words for the conversation you are given.",
+        description: "Names chats and drafts new agents for kagent-pwa.",
+        systemPrompt: "Handle <chat> by replying with a short title under 10 words. Handle <agent-gen> by replying with a single JSON agent draft.",
       } },
       harnessRef: { name: "k8s-agent" },
     }),

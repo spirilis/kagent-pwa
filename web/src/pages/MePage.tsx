@@ -78,8 +78,8 @@ export function MePage({ info, onSignOut }: { info: Info; onSignOut: () => void 
               onChange={(e) => setShowTitler(e.target.checked)} />
             Show the titler agent
           </label>
-          <p className="hint">{info.titlerAgent} names your chats after each turn. It and its own chats are
-            hidden from the lists unless this is on (on this device).</p>
+          <p className="hint">{info.titlerAgent} names your chats after each turn and drafts new agents when asked.
+            It and its own chats are hidden from the lists unless this is on (on this device).</p>
         </section>
       )}
       <section className="section facts">

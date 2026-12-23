@@ -98,7 +98,7 @@ agent is refused, it deletes the policy again. A policy left without a name gets
 
 | Answer | When |
 |---|---|
-| 201 `{namespace, name, egressPolicy?}` | created |
+| 201 `{namespace, name, egressPolicy?, mcpServers?}` | created |
 | 400 `invalid` | kagent (or this server) refuses it, with the reason |
 | 403 `forbidden` | kagent says you may not |
 | 409 `agent_exists`, `policy_exists` | the agent's name, or the policy name you typed, is taken |
@@ -228,10 +228,24 @@ so its model, credentials and egress are kagent's own.
 The browser polls `/api/v1/titles` in the background every `titler.pollIntervalMs` (2000) while it has requests
 outstanding, pauses while the tab is hidden, and swaps the title in place when it lands.
 
+- The **titler agent** also powers the **AI agent generator** (**+ New → Generate with AI**). From a plain-English
+  description it drafts an individual Agent CRD (`spec.template.inline`), connects existing RemoteMCPServers (and
+  proposes new ones when the prompt includes an MCP URL), and builds an EgressPolicy. A dedicated review/refine
+  screen lets you tweak every field, enter any credentials (never sent back to the LLM on refinement), run follow-up
+  refinements, and create all resources in one click (`POST /api/v1/agents/generate` drafts/refines;
+  `POST /api/v1/agents` accepts optional `mcpServers` and rolls back created MCP servers and the egress policy if a
+  later step fails). Generator turns run in a separate `"Agent generator"` chat per user on the titler agent so they
+  run concurrently with `"Chat titles"`, while sharing `titler.maxConcurrent`, rotation (by `titler.rotateAfter` turns
+  or ~24 KB of prompt+reply text), `titler.keepRetired`, `titler.gcInterval`, and leader election. When using
+  `titler.create: false`, update your titler agent's system prompt to handle both `<chat>…</chat>` and
+  `<agent-gen>…</agent-gen>` tags (see `charts/kagent-pwa/templates/titler.yaml`).
+
 Metrics (`:9090/metrics`): `kagent_pwa_titler_requests_total{result}`, `_jobs_total{outcome}`,
 `_job_duration_seconds`, `_running` (turns running now), `_queue_depth{user}` (each user's queue, labelled with
 their kagent user id; a series goes away when its queue empties), `_queued`, `_chats_rotated_total`,
-`_chats_deleted_total`, `_gc_runs_total{result}`, and `kagent_pwa_leader`. `requests_total` counts title
+`_chats_deleted_total`, `_gc_runs_total{result}`, `kagent_pwa_leader`, plus for the AI agent generator:
+`kagent_pwa_agent_gen_requests_total{result}`, `_duration_seconds`, `_running`, `_chats_rotated_total`, and
+`_chats_deleted_total`. `requests_total` counts title
 requests (the POST), on the replica that took them: a follower counts `forwarded`, the leader the outcome. The
 chart can make a PodMonitor (`metrics.podMonitor.enabled`, off by default: it needs the Prometheus Operator
 CRDs). `/metrics` needs no sign-in, so the chart's Service carries the port only as a ClusterIP; with

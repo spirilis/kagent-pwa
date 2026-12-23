@@ -467,3 +467,12 @@ select.input { appearance: auto; }
 .queued-btn:disabled { opacity: .5; }
 .queued-hint { align-self: flex-end; text-align: right; }
 .toolrun-time { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* AI agent generator (pages/agents/AgentGeneratePage.tsx). */
+.gen-summary { padding: 12px 14px; border: 2px solid var(--accent-border); border-radius: 12px; background: var(--accent-bg); color: var(--text); font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.gen-summary p { margin: 0; }
+.gen-refine { display: flex; flex-direction: column; gap: 10px; }
+.gen-refine-row { display: flex; gap: 8px; align-items: stretch; }
+.gen-refine-row .input { flex: 1; min-width: 0; }
+.gen-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); font-size: 13px; color: var(--text-2); overflow-wrap: anywhere; }
+.gen-preview { max-height: 50dvh; overflow: auto; }

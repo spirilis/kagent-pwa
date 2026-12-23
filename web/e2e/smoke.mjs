@@ -1591,6 +1591,60 @@ try {
   check(JSON.stringify(created.at(-1).spec.template) === '{"inline":{"modelConfig":{"name":"another-model-config"},"systemPrompt":"You stand alone."}}',
     'what was set up in the form is its inline template', () => JSON.stringify(created.at(-1).spec))
 
+  // AI agent generator: + New -> Generate with AI, review, refine without leaking secrets, and create all resources.
+  {
+    const genBodies = []
+    const onGenReq = (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/api/v1/agents/generate')) genBodies.push(r.postData() ?? '')
+    }
+    p.on('request', onGenReq)
+    await tab(p, 'Chats')
+    await p.getByRole('list', { name: 'Agents' }).getByRole('button', { name: 'New' }).click()
+    await askNew.getByRole('button', { name: /^Generate with AI/ }).click()
+    await p.getByRole('heading', { name: 'Generate agent', exact: true }).waitFor()
+    await fits(p, 'generate agent prompt')
+    await p.getByLabel('What should this agent do?').fill(
+      'An assistant using grafana-mcp and a custom MCP at https://mcp.docs.example.com/mcp, allowed to call https://api.docs.example.com with a Bearer API token.'
+    )
+    await p.getByRole('button', { name: 'Generate draft' }).click()
+    await p.getByRole('heading', { name: 'Review draft', exact: true }).waitFor()
+    await fits(p, 'generate agent review')
+    await shoot(p, 'phone-agent-generate', { fullPage: true })
+    // Fill both secret values before refining: neither may leave the browser to /api/v1/agents/generate.
+    const genSrv = p.getByRole('group', { name: /New MCP server/ })
+    await genSrv.getByLabel('Authorization value').fill('gen-mcp-secret-value')
+    const genPol = p.getByRole('group', { name: 'New egress policy' })
+    await genPol.getByLabel('Value', { exact: true }).fill('gen-egress-secret-value')
+    await p.getByRole('textbox', { name: 'Refine with AI' }).fill('also allow https://status.example.com and require approval')
+    await p.getByRole('button', { name: 'Refine', exact: true }).click()
+    await toast(p, 'Draft updated')
+    check(genBodies.length === 2 && !genBodies[1].includes('gen-mcp-secret-value') && !genBodies[1].includes('gen-egress-secret-value'),
+      'refinement request never sends typed-in secret values to the LLM')
+    check(await genSrv.getByLabel('Authorization value').inputValue() === 'gen-mcp-secret-value'
+      && await genPol.getByLabel('Value', { exact: true }).inputValue() === 'gen-egress-secret-value',
+      'typed-in secret values are preserved across AI refinement')
+    check((await genPol.getByLabel('Origin').evaluateAll((els) => els.map((e) => e.value))).includes('https://status.example.com'),
+      'refinement adds the requested origin to the egress policy')
+    p.off('request', onGenReq)
+    await p.getByRole('button', { name: 'Create agent' }).click()
+    await p.getByRole('heading', { name: 'generated-ops', exact: true }).waitFor({ timeout: 10000 })
+    const genSecrets = await kubeGet('/fake/secrets')
+    const genEgressSec = genSecrets.find((x) => x.metadata.name === 'generated-ops-userui-manual')
+    check(genEgressSec?.data?.['api.docs.example.com.authorization'] === 'gen-egress-secret-value',
+      'AI-generated agent saves its egress policy secret')
+    await tab(p, 'Tools')
+    await p.getByText('docs-mcp', { exact: true }).waitFor({ timeout: 5000 })
+    check(true, 'AI-generated agent creates its proposed RemoteMCPServer')
+    const genStats = await p.evaluate(async () => {
+      const token = JSON.parse(localStorage.getItem('kagent-pwa.auth') || '{}').token
+      return (await fetch('/api/v1/titler/stats', { headers: { Authorization: `Bearer ${token}` } })).json()
+    })
+    check(genStats.generator?.totals?.ok >= 2 && genStats.generator?.chats?.current === 1,
+      'titler stats track AI agent generator turns and chat separately', () => JSON.stringify(genStats))
+    await tab(p, 'Chats')
+    check(await p.getByText('Agent generator').count() === 0, "the generator's own chat is not in Recent")
+  }
+
   // Editing. An agent from its ⋮: no name to change, the harness shown but fixed, the rest kept.
   const stored = async (kind, n) => (await kubeGet(`/fake/${kind}/kagent/${n}`))
   await tab(p, 'Chats')

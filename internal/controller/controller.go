@@ -32,12 +32,15 @@ const A2AVersion = "1.0"
 
 // Client holds the connection. It makes no calls itself; see As.
 type Client struct {
-	conn     *grpc.ClientConn
-	sessions apiv1.SessionServiceClient
-	agents   apiv1.AgentServiceClient
-	policies apiv1.EgressPolicyServiceClient
-	a2a      a2apb.A2AServiceClient
-	assert   *upstream.Asserter
+	conn      *grpc.ClientConn
+	sessions  apiv1.SessionServiceClient
+	agents    apiv1.AgentServiceClient
+	policies  apiv1.EgressPolicyServiceClient
+	tools     apiv1.ToolServiceClient
+	harnesses apiv1.HarnessServiceClient
+	models    apiv1.ModelServiceClient
+	a2a       a2apb.A2AServiceClient
+	assert    *upstream.Asserter
 }
 
 // New connects to the controller at target (http://host:port; its port serves native gRPC over cleartext
@@ -56,7 +59,9 @@ func New(target string, assert *upstream.Asserter) (*Client, error) {
 		return nil, err
 	}
 	return &Client{conn: conn, sessions: apiv1.NewSessionServiceClient(conn),
-		agents: apiv1.NewAgentServiceClient(conn), policies: apiv1.NewEgressPolicyServiceClient(conn), a2a: a2apb.NewA2AServiceClient(conn), assert: assert}, nil
+		agents: apiv1.NewAgentServiceClient(conn), policies: apiv1.NewEgressPolicyServiceClient(conn),
+		tools: apiv1.NewToolServiceClient(conn), harnesses: apiv1.NewHarnessServiceClient(conn),
+		models: apiv1.NewModelServiceClient(conn), a2a: a2apb.NewA2AServiceClient(conn), assert: assert}, nil
 }
 
 // Close closes the connection.

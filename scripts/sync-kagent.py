@@ -35,7 +35,9 @@ import argparse, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GO_STUBS = ['sessions.pb.go', 'sessions_grpc.pb.go', 'common.pb.go', 'runtime.pb.go', 'agents.pb.go', 'agents_grpc.pb.go',
-            'egress_policies.pb.go', 'egress_policies_grpc.pb.go']
+            'egress_policies.pb.go', 'egress_policies_grpc.pb.go',
+            'tools.pb.go', 'tools_grpc.pb.go', 'harnesses.pb.go', 'harnesses_grpc.pb.go',
+            'models.pb.go', 'models_grpc.pb.go']
 GO_SRC = 'go/api/gen/kagent/api/v1'
 
 def vendor_go(src, rev):

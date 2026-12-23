@@ -74,7 +74,23 @@ export interface EgressSecretState {
   keys: string[]
 }
 
-/** What POST /api/v1/agents takes: the agent, and an egress policy to make and attach with it. */
+/** A header on a new RemoteMCPServer created along with an agent. */
+export interface NewMCPHeader {
+  name: string
+  value: string
+  secret?: boolean
+}
+
+/** A new RemoteMCPServer created along with an agent. */
+export interface NewMCPServer {
+  name: string
+  description: string
+  url: string
+  protocol: 'STREAMABLE_HTTP' | 'SSE'
+  headers?: NewMCPHeader[]
+}
+
+/** What POST /api/v1/agents takes: the agent, an egress policy, and/or new MCP servers to make and attach. */
 export interface NewAgent {
   name: string
   spec: AgentSpec
@@ -85,12 +101,74 @@ export interface NewAgent {
     destinations: EgressDestination[]
     values: Record<string, string>
   }
+  mcpServers?: NewMCPServer[]
 }
 
 export interface CreatedAgent {
   namespace: string
   name: string
   egressPolicy?: string
+  mcpServers?: string[]
+}
+
+export interface MCPBindingDraft {
+  server: string
+  tools?: string[]
+  requireApproval?: boolean
+}
+
+export interface NewMCPServerDraft {
+  name: string
+  description: string
+  url: string
+  protocol: 'STREAMABLE_HTTP' | 'SSE' | string
+  headers?: NewMCPHeader[]
+}
+
+export interface EgressRuleDraft {
+  header: string
+  prefix?: string
+  credential: 'manual' | 'secret' | 'provider' | 'jwt' | string
+  secretName?: string
+  secretKey?: string
+  providerName?: string
+  providerPath?: string
+  audiences?: string[]
+  expiration?: number
+  note?: string
+}
+
+export interface EgressDestinationDraft {
+  origin: string
+  rules?: EgressRuleDraft[]
+}
+
+export interface NewEgressPolicyDraft {
+  name?: string
+  destinations: EgressDestinationDraft[]
+}
+
+export interface AgentDraft {
+  summary: string
+  name: string
+  description: string
+  harness: string
+  modelConfig: string
+  systemPrompt: string
+  mcpBindings?: MCPBindingDraft[]
+  newMcpServers?: NewMCPServerDraft[]
+  existingEgressPolicies?: string[]
+  newEgressPolicy?: NewEgressPolicyDraft | null
+}
+
+export interface GenerateAgentRequest {
+  prompt: string
+  draft?: AgentDraft
+}
+
+export interface GenerateAgentResponse {
+  draft: AgentDraft
+  warnings?: string[]
 }
 
 /** auth.kagent.dev/User: who the server says you are. */
@@ -152,6 +230,7 @@ export const api = {
   egressSecret: (policy: string, namespace: string) =>
     call<EgressSecretState>('GET', `/api/v1/egress-secrets/${encodeURIComponent(policy)}?namespace=${encodeURIComponent(namespace)}`),
   createAgent: (agent: NewAgent) => call<CreatedAgent>('POST', '/api/v1/agents', agent),
+  generateAgent: (req: GenerateAgentRequest) => call<GenerateAgentResponse>('POST', '/api/v1/agents/generate', req),
   credentialProviders: () => call<{ names: string[] }>('GET', '/api/v1/credential-providers'),
   /** keys: every key the policy's typed-in rules use (others are removed); values: only new or changed ones. */
   putEgressSecret: (policy: string, namespace: string, keys: string[], values: Record<string, string>) =>

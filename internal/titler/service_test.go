@@ -183,6 +183,28 @@ func (u fakeUser) Send(ctx context.Context, _ controller.Ref, chat, msgID, text 
 	u.f.mu.Unlock()
 	return &a2apb.SendMessageResponse{Payload: &a2apb.SendMessageResponse_Task{Task: t}}, nil
 }
+func (u fakeUser) ListToolServers(context.Context) ([]*apiv1.ToolServer, error) {
+	return []*apiv1.ToolServer{{
+		Ref:       "kagent/grafana-mcp",
+		GroupKind: "RemoteMCPServer.api.kagent.dev",
+		DiscoveredTools: []*apiv1.DiscoveredTool{
+			{Name: "grafana_query", Description: "Run a PromQL query."},
+			{Name: "grafana_list_dashboards", Description: "List dashboards."},
+		},
+	}}, nil
+}
+func (u fakeUser) ListHarnesses(context.Context, string) ([]*apiv1.Harness, error) {
+	return []*apiv1.Harness{{Ref: &apiv1.ResourceReference{Namespace: "kagent", Name: "k8s-agent"}, Runtime: "kagent"}}, nil
+}
+func (u fakeUser) ListModelConfigs(context.Context) ([]*apiv1.ModelConfig, error) {
+	return []*apiv1.ModelConfig{{Ref: &apiv1.ResourceReference{Namespace: "kagent", Name: "default-model-config"}}}, nil
+}
+func (u fakeUser) ListEgressPolicies(context.Context, string) ([]*apiv1.EgressPolicy, error) {
+	return []*apiv1.EgressPolicy{{Ref: &apiv1.ResourceReference{Namespace: "kagent", Name: "internal-tools"}}}, nil
+}
+func (u fakeUser) ListAgents(context.Context, string) ([]*apiv1.Agent, error) {
+	return []*apiv1.Agent{{Ref: &apiv1.ResourceReference{Namespace: "kagent", Name: "existing-bot"}}}, nil
+}
 
 func user(name string) identity.User { return identity.User{Name: "local:" + name, Issuer: "kagent-pwa", Subject: name} }
 
@@ -477,11 +499,11 @@ func TestPlan(t *testing.T) {
 		}
 		return out
 	}
-	p := plan(ss("ok", "ok", "failed", "ok", "other", "deleting"), 1)
+	p := plan(ss("ok", "ok", "failed", "ok", "other", "deleting"), ChatName, 1)
 	if p.current != "id-3" || strings.Join(p.remove, ",") != "id-2,id-0" {
 		t.Errorf("plan = %+v", p)
 	}
-	if p := plan(nil, 1); p.current != "" || len(p.remove) != 0 {
+	if p := plan(nil, ChatName, 1); p.current != "" || len(p.remove) != 0 {
 		t.Errorf("empty plan = %+v", p)
 	}
 }

@@ -65,17 +65,23 @@ controller:
     #     github:alice: admin@kagent.dev
     userIdMap: {}
 
-# Chat titles. After each turn (and for untitled chats a list shows) the
-# browser asks the server to title the chat. The server sends the chat's last
-# few exchanges to this agent, in a titler chat it keeps for each user (as that
-# user), and saves the one-line reply as the chat's name (kagent's
-# Session.name), so chats stop saying "Untitled chat". The agent and its own
+# Chat titles and AI agent generation. After each turn (and for untitled chats a
+# list shows) the browser asks the server to title the chat. The server sends
+# the chat's last few exchanges to this agent, in a "Chat titles" chat it keeps
+# for each user (as that user), and saves the one-line reply as the chat's name
+# (kagent's Session.name), so chats stop saying "Untitled chat".
+#
+# The same agent also drafts new agents (with EgressPolicy and RemoteMCPServer
+# connections/definitions) when asked from + New -> Generate with AI, using a
+# separate "Agent generator" chat per user that shares maxConcurrent,
+# rotateAfter, keepRetired, gcInterval and the Lease below. The agent and its
 # chats are hidden in the app unless "Show the titler agent" is on (Me).
 #
-# One replica does all the titling, elected with a coordination.k8s.io Lease
-# (needs rbac.create: with several replicas and rbac.create off, the chart
-# refuses to render); the others pass title requests to it. Queued requests
-# are kept in memory only: a restart drops them and the browser asks again.
+# One replica does all the titling and agent generation, elected with a
+# coordination.k8s.io Lease (needs rbac.create: with several replicas and
+# rbac.create off, the chart refuses to render); the others pass requests to it.
+# Queued title requests are kept in memory only: a restart drops them and the
+# browser asks again.
 titler:
   enabled: false
   # Titler turns running at once, across all users. Each running turn keeps one
