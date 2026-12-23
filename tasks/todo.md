@@ -1184,3 +1184,9 @@ lease held, `/healthz` and `/ui/` 200, and the served bundle holds the new card.
 - [x] Added `POST /api/v1/agents/generate` with leader forwarding (`internal/httpapi/titles.go`) and extended `POST /api/v1/agents` with atomic `mcpServers` creation and rollback (`internal/httpapi/agents.go`).
 - [x] Built `/chats/generate-agent` dedicated Review/Refine UI (`web/src/pages/agents/AgentGeneratePage.tsx`, `generate.ts`), stripping all secrets before refinement and preserving user-typed secrets across refinements; added `Generate with AI` in `+ New`.
 - [x] Added fake controller `<agent-gen>` support, `web/e2e/agent-gen.check.ts`, and `smoke.mjs` end-to-end coverage; updated `README.md`.
+
+Deployed 0.1.42 on linode with `upgr.sh 0.1.42` (rev 45): pod `kagent-pwa-5c4f66888f-xp6lw` on
+`oci.spirilis.net/library/kagent-pwa:0.1.42`, 1/1 ready, 0 restarts, titler Lease held (`10.42.0.201`),
+`/healthz` (`version: 0.1.42`), `/api/v1/info` (`titlerAgent: kagent-pwa-titler`), and `/ui/` all 200.
+`Agent/kagent-pwa-titler` updated to generation 4 (`observedGeneration: 4`, `Ready=True`, revision `ba11e05b…`)
+with the dual `<chat>` and `<agent-gen>` system prompt.
