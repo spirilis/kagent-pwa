@@ -66,6 +66,11 @@ func TestBuildAgentGenPromptRedactsSecretsAndBoundsInventory(t *testing.T) {
 	if !strings.Contains(p, "<current-draft>") || !strings.Contains(p, "<refinement>") {
 		t.Fatalf("refinement tags missing")
 	}
+	for _, want := range []string{"WebSearch", "www.google.com", "claude harness", "kagent harness"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("prompt missing expected guidance %q", want)
+		}
+	}
 	if len(p) > 20000 {
 		t.Fatalf("prompt unexpectedly large: %d bytes", len(p))
 	}

@@ -238,7 +238,9 @@ outstanding, pauses while the tab is hidden, and swaps the title in place when i
   run concurrently with `"Chat titles"`, while sharing `titler.maxConcurrent`, rotation (by `titler.rotateAfter` turns
   or ~24 KB of prompt+reply text), `titler.keepRetired`, `titler.gcInterval`, and leader election. When using
   `titler.create: false`, update your titler agent's system prompt to handle both `<chat>…</chat>` and
-  `<agent-gen>…</agent-gen>` tags (see `charts/kagent-pwa/templates/titler.yaml`).
+  `<agent-gen>…</agent-gen>` tags (see `charts/kagent-pwa/templates/titler.yaml`). In `<agent-gen>` mode the helper
+  agent may use its harness's built-in `WebSearch` (when running on `claude`) to verify official domains, `www.`
+  redirects, and API hosts, while `<chat>` titling forbids tool calls.
 
 Metrics (`:9090/metrics`): `kagent_pwa_titler_requests_total{result}`, `_jobs_total{outcome}`,
 `_job_duration_seconds`, `_running` (turns running now), `_queue_depth{user}` (each user's queue, labelled with

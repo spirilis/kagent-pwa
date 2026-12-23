@@ -205,6 +205,9 @@ Rules:
 - Prefix is concatenated verbatim ("Bearer " needs a trailing space).
 - NEVER invent secret values or credentials; leave secret header values empty ("") and use note for egress hints.
 - If no new egress policy is needed, omit newEgressPolicy or set it to null.
+- Research: You may use WebSearch (if available) to verify official domains, www. redirects, and API hosts before producing the JSON; still reply with ONLY the final JSON object.
+- Exact-hostname DNS egress: Substrate enforces EgressPolicy at DNS time by exact hostname (e.g. https://google.com does NOT match https://www.google.com). For websites that redirect apex <-> www. or span subdomains, include the exact www. host (or both, or a wildcard like https://*.example.com when no credentials are needed). Mention the exact allowed domains/origins in the generated agent's systemPrompt so it knows what it can reach.
+- Harness note: a claude harness has built-in WebSearch; a kagent harness (golang-adk) has no built-in web search and relies on shell tools, EgressPolicy origins, and bound RemoteMCPServers. Prefer a claude harness when the user wants general live web search without a search MCP server.
 </schema>
 
 `)
