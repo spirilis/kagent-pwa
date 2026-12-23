@@ -1195,3 +1195,9 @@ with the dual `<chat>` and `<agent-gen>` system prompt.
 - [x] `charts/kagent-pwa/templates/titler.yaml`: forbid all tool calls in `<chat>` mode; allow `WebSearch` (when available on the harness) in `<agent-gen>` mode to verify real domains, `www.`/subdomain redirects, official API hosts, and MCP docs.
 - [x] `internal/titler/agentgen.go`: add `<schema>` guidance for `WebSearch`, Substrate's exact-hostname DNS egress matching (mentioning allowed origins in the generated `systemPrompt`), and the `claude` vs `kagent` (`golang-adk`) harness trade-off.
 - [x] `internal/titler/agentgen_test.go`, `README.md`, `charts/kagent-pwa/Chart.yaml` (`0.1.43`). No `egressPolicyRefs` added to `kagent-pwa-titler`.
+
+Deployed 0.1.43 on linode with `upgr.sh 0.1.43` (rev 46): pod `kagent-pwa-649868c9d7-jqqdb` on
+`oci.spirilis.net/library/kagent-pwa:0.1.43`, 1/1 ready, 0 restarts, titler Lease held (`10.42.0.202`),
+`/healthz` (`version: 0.1.43`), `/api/v1/info` (`titlerAgent: kagent-pwa-titler`), and `/ui/` all 200.
+`Agent/kagent-pwa-titler` updated to generation 5 (`observedGeneration: 5`, `Ready=True`, revision `b0440a81…`)
+with `WebSearch` allowed in `<agent-gen>` and tools forbidden in `<chat>` (no `egressPolicyRefs`).
