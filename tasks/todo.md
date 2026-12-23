@@ -1209,3 +1209,9 @@ with `WebSearch` allowed in `<agent-gen>` and tools forbidden in `<chat>` (no `e
 - [x] `web/src/api.ts`, `GeneratorFeedDialog.tsx`, `AgentGeneratePage.tsx`, `app.css`: 90% overlay `<dialog>` showing live prompt, status, expandable tool calls, and streamed reply text, bypassing `watched()` so `.net-slow` never fires during generation or refinement.
 - [x] `web/e2e/fake-controller/a2a.ts`, `smoke.mjs`, `charts/kagent-pwa/Chart.yaml` (`0.1.44`), `README.md`.
 - [x] Verified: `go test -race ./internal/titler ./internal/httpapi ./internal/metrics`, `make test vet`, `fake:typecheck`, `vite build`, `helm lint --strict`, and `make ui-test` (`all passed`, 0 console errors); inspected `phone-agent-gen-feed.png`.
+
+Deployed 0.1.44 on linode with `upgr.sh 0.1.44` (rev 47): pod `kagent-pwa-5bf87cd8c4-jdk8w` on
+`oci.spirilis.net/library/kagent-pwa:0.1.44` (`sha256:1eb0853d9ba9a26925dcd3b818469cea85d0fa556eb415293537ace3f837d5f9`),
+chart `oci://oci.spirilis.net/helm/kagent-pwa:0.1.44` (`sha256:14246d08c213fd888adf5847676817a0f6140d5ef0f2f824188454f7f298a7f9`),
+1/1 ready, 0 restarts, titler Lease held (`10.42.0.203`), `Agent/kagent-pwa-titler` (`gen=5 obs=5 Ready=True`),
+`/healthz` (`version: 0.1.44`), `/api/v1/info` (`titlerAgent: kagent-pwa-titler`), and `/ui/` all 200.
